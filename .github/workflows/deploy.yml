@@ -11,7 +11,7 @@ env:
   REGISTRY: ghcr.io
   # Repo variable, set under Settings -> Secrets and variables -> Actions -> Variables.
   # Must match the lowercase game ID created on the Bloxity "My Games" dashboard
-  # (the client's GAME_SLUG in src/config.js: bowling-roll).
+  # (the client's HOSTING_ID in src/config.js: jet-clash).
   GAME_ID: ${{ vars.LEGION_GAME_ID || secrets.LEGION_GAME_ID }}
 
 jobs:
@@ -81,7 +81,7 @@ jobs:
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ env.GAME_ID }}-server:${{ steps.channel.outputs.channel }}-${{ github.sha }}
 
-      # roomSize = players per room (WorldRoom's maxClients, ROOM_MAX_CLIENTS in src/constants.ts);
+      # roomSize = players per room (SkyRoom's maxClients, ROOM_MAX_CLIENTS in src/constants.ts);
       # the Bloxity matchmaker picks the pod capacity itself, so no seatCap is sent.
       - name: Deploy to Legion
         run: |

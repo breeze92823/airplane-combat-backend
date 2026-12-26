@@ -1,8 +1,8 @@
 {
   "private": true,
-  "name": "bowling-roll-server",
+  "name": "jet-clash-server",
   "version": "0.1.0",
-  "description": "Colyseus server for Bowling Roll: progress saving and the room roster",
+  "description": "Colyseus game server for Jet Clash",
   "type": "module",
   "main": "build/index.js",
   "engines": {
@@ -12,7 +12,8 @@
     "start": "tsx watch src/index.ts",
     "build": "npm run clean && tsc -p tsconfig.build.json",
     "clean": "rimraf build",
-    "test": "mocha -r tsx test/**.test.ts --exit --timeout 15000"
+    "test": "mocha -r tsx test/**.test.ts --exit --timeout 15000",
+    "loadtest": "tsx scripts/loadtest.ts"
   },
   "license": "UNLICENSED",
   "devDependencies": {

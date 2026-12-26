@@ -1,0 +1,156 @@
+// The arcade flight model: one deterministic step per input. The client predicts with it and the
+// server decides with it. test/flight-vectors.json (both repos) pins its results.
+import { ARENA, BTN, FLIGHT, GUN, STEP } from './tuning.js'
+import { clamp, forward, lerp, smooth, wrapAngle, yawOf } from './math.js'
+
+// Everything a step reads or writes, in wire order (packFlight / unpackFlight).
+export const FLIGHT_FIELDS = [
+  'x', 'y', 'z', 'yaw', 'pitch', 'yawRate', 'pitchRate', 'roll', 'speed',
+  'boost', 'boostLock', 'rollT', 'rollDir', 'rollWait',
+  'heat', 'hot', 'shotWait', 'auto',
+]
+
+export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0) {
+  return {
+    x, y, z, yaw, pitch,
+    yawRate: 0, pitchRate: 0, roll: 0, speed: FLIGHT.cruise,
+    boost: 1, boostLock: 0, // tank 0..1; 1 = ran dry, let go first
+    rollT: 0, rollDir: 0, rollWait: 0, // barrel roll: s left, +1 = right, s until the next
+    heat: 0, hot: 0, shotWait: 0, // guns
+    auto: 0, // 1 = outside the arena, the autopilot is turning back
+  }
+}
+
+export const packFlight = (s) => FLIGHT_FIELDS.map((k) => s[k])
+export function unpackFlight(a, out) {
+  for (let i = 0; i < FLIGHT_FIELDS.length; i++) out[FLIGHT_FIELDS[i]] = a[i]
+  return out
+}
+export function copyFlight(from, to) {
+  for (const k of FLIGHT_FIELDS) to[k] = from[k]
+  return to
+}
+
+const finite = (v) => typeof v === 'number' && Number.isFinite(v)
+
+// A client's input message with every value clamped, or null when it is malformed.
+export function cleanInput(m) {
+  if (!m || typeof m !== 'object') return null
+  if (!Number.isInteger(m.seq) || m.seq < 0 || m.seq > 4294967295) return null
+  if (!finite(m.aimYaw) || !finite(m.aimPitch) || !finite(m.throttle) || !finite(m.roll)) return null
+  if (!Number.isInteger(m.buttons)) return null
+  return {
+    seq: m.seq,
+    aimYaw: wrapAngle(m.aimYaw % (Math.PI * 2)),
+    aimPitch: clamp(m.aimPitch, -FLIGHT.maxPitch, FLIGHT.maxPitch),
+    throttle: Math.sign(m.throttle),
+    roll: Math.sign(m.roll),
+    buttons: m.buttons & 7,
+    view: finite(m.view) ? m.view : 0, // server tick the shooter was looking at
+  }
+}
+
+// Top turn rate (rad/s) at a speed.
+export function turnRate(speed) {
+  const F = FLIGHT
+  if (speed <= F.cruise) return lerp(F.turnBrake, F.turnCruise, clamp((speed - F.brake) / (F.cruise - F.brake), 0, 1))
+  return lerp(F.turnCruise, F.turnBoost, clamp((speed - F.cruise) / (F.boost - F.cruise), 0, 1))
+}
+
+export const isBoosting = (s, input) => !s.auto && input.throttle > 0 && !s.boostLock && s.boost > 0
+
+const dir = { x: 0, y: 0, z: 0 }
+
+// Advances `s` by STEP seconds. Returns true when the guns fire a shot this step.
+export function stepFlight(s, input) {
+  const F = FLIGHT
+
+  // Outside the arena the autopilot takes the stick until the jet is back in.
+  const range = Math.hypot(s.x, s.z)
+  if (range > ARENA.turnBack) s.auto = 1
+  else if (range < ARENA.release) s.auto = 0
+  const aimYaw = s.auto ? yawOf(-s.x, -s.z) : input.aimYaw
+  const aimPitch = s.auto ? 0.04 : clamp(input.aimPitch, -F.maxPitch, F.maxPitch)
+
+  // Throttle and boost tank.
+  let want = F.cruise
+  if (isBoosting(s, input)) {
+    want = F.boost
+    s.boost -= STEP / F.boostSeconds
+    if (s.boost <= 0) {
+      s.boost = 0
+      s.boostLock = 1
+    }
+  } else {
+    if (!s.auto && input.throttle < 0) want = F.brake
+    s.boost = Math.min(1, s.boost + STEP / F.boostRefill)
+    if (input.throttle <= 0 && s.boost >= F.boostRestart) s.boostLock = 0
+  }
+  want -= Math.sin(s.pitch) * F.climbDrag
+  s.speed = want > s.speed ? Math.min(want, s.speed + F.accel * STEP) : Math.max(want, s.speed - F.decel * STEP)
+
+  // Turn toward the aim: full rate far away, easing in close.
+  const cosP = Math.max(0.17, Math.cos(s.pitch))
+  const errYaw = wrapAngle(aimYaw - s.yaw) * cosP
+  const errPitch = aimPitch - s.pitch
+  const err = Math.hypot(errYaw, errPitch)
+  const top = turnRate(s.speed)
+  const k = err > 1e-6 ? Math.min(top, err * F.turnGain) / err : 0
+  s.yawRate += (errYaw * k - s.yawRate) * F.turnEase
+  s.pitchRate += (errPitch * k - s.pitchRate) * F.turnEase
+  s.yaw = wrapAngle(s.yaw + (s.yawRate / cosP) * STEP)
+  s.pitch = clamp(s.pitch + s.pitchRate * STEP, -F.maxPitch, F.maxPitch)
+  s.roll += ((s.yawRate / F.turnCruise) * F.bank - s.roll) * F.bankEase
+
+  // Barrel roll: a quick sidestep.
+  let side = 0
+  if (s.rollT > 0) {
+    side = Math.sin((1 - s.rollT / F.rollSeconds) * Math.PI) * F.rollDash * s.rollDir
+    s.rollT = Math.max(0, s.rollT - STEP)
+    if (s.rollT === 0) s.rollWait = F.rollCooldown
+  } else if (s.rollWait > 0) s.rollWait = Math.max(0, s.rollWait - STEP)
+  else if (input.roll !== 0 && !s.auto) {
+    s.rollT = F.rollSeconds
+    s.rollDir = input.roll > 0 ? 1 : -1
+  }
+
+  forward(s.yaw, s.pitch, dir)
+  s.x += (dir.x * s.speed + Math.cos(s.yaw) * side) * STEP
+  s.y += dir.y * s.speed * STEP
+  s.z += (dir.z * s.speed - Math.sin(s.yaw) * side) * STEP
+
+  // The sea is a cushion and the sky has a lid; neither one hurts.
+  if (s.y < F.waterFloor) {
+    s.y = F.waterFloor
+    if (s.pitch < 0) s.pitch = 0
+    if (s.pitchRate < 0) s.pitchRate = 0
+  } else if (s.y > F.ceiling) {
+    s.y = F.ceiling
+    if (s.pitch > 0) s.pitch *= 0.9
+  }
+
+  // Guns: rate of fire and heat.
+  let shot = false
+  if (s.shotWait > 0) s.shotWait--
+  if (input.buttons & BTN.FIRE && !s.hot && !s.auto) {
+    s.heat += STEP / GUN.overheat
+    if (s.heat >= 1) {
+      s.heat = 1
+      s.hot = 1
+    }
+    if (s.shotWait === 0) {
+      s.shotWait = GUN.stepsPerShot
+      shot = true
+    }
+  } else {
+    s.heat = Math.max(0, s.heat - STEP / (s.hot ? GUN.hotCool : GUN.cool))
+    if (s.heat === 0) s.hot = 0
+  }
+  return shot
+}
+
+// Roll to draw: the bank plus the spin of a barrel roll in progress.
+export function drawnRoll(s) {
+  if (s.rollT <= 0) return s.roll
+  return s.roll - s.rollDir * Math.PI * 2 * smooth(1 - s.rollT / FLIGHT.rollSeconds)
+}

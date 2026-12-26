@@ -1,20 +1,18 @@
 import cors from "cors";
 import { defineServer, defineRoom, monitor, playground, WebSocketTransport } from "colyseus";
 
-import { WorldRoom } from "./rooms/WorldRoom.js";
+import { SkyRoom } from "./rooms/SkyRoom.js";
 import { MAX_PAYLOAD_BYTES } from "./constants.js";
 
 const server = defineServer({
-  // saveProgress carries the owned boats/engines/trails/pets, over the default 4 KB message cap.
   transport: new WebSocketTransport({ maxPayload: MAX_PAYLOAD_BYTES }),
 
   rooms: {
-    // The client calls joinOrCreate("world", ...). Progress is shared across rooms via Mongo.
-    world: defineRoom(WorldRoom),
+    sky: defineRoom(SkyRoom),
   },
 
   express: (app) => {
-    // Readiness/liveness probe required by Bloxity Legion.
+    // Readiness/liveness probe required by Bloxity Legion: keep it instant.
     app.get("/health", (_req, res) => {
       res.sendStatus(200);
     });

@@ -1,0 +1,53 @@
+import { schema, t, type SchemaType } from "@colyseus/schema";
+
+// What everybody sees. Private numbers (ammo, locks, exact flight state) go to their owner in the
+// `me` message instead (SkyRoom.ts).
+export const PilotState = schema(
+  {
+    name: t.string().default(""),
+    bot: t.boolean().default(false),
+    paint: t.uint8().default(0), // colour index (client config.js PAINTS)
+    x: t.float32().default(0),
+    y: t.float32().default(0),
+    z: t.float32().default(0),
+    yaw: t.float32().default(0),
+    pitch: t.float32().default(0),
+    roll: t.float32().default(0),
+    speed: t.float32().default(0),
+    flags: t.uint8().default(0), // FLAG bits
+    hp: t.uint8().default(0),
+    score: t.uint32().default(0),
+    kills: t.uint16().default(0),
+    deaths: t.uint16().default(0),
+    streak: t.uint16().default(0),
+    life: t.uint16().default(0), // +1 per spawn, so nobody draws a jet gliding to its new place
+  },
+  "PilotState",
+);
+export type PilotState = SchemaType<typeof PilotState>;
+
+export const FLAG = { ALIVE: 1, FIRING: 2, BOOSTING: 4, PROTECTED: 8, BRAKING: 16 };
+
+export const MissileState = schema(
+  {
+    owner: t.string().default(""),
+    target: t.string().default(""),
+    x: t.float32().default(0),
+    y: t.float32().default(0),
+    z: t.float32().default(0),
+    yaw: t.float32().default(0),
+    pitch: t.float32().default(0),
+  },
+  "MissileState",
+);
+export type MissileState = SchemaType<typeof MissileState>;
+
+export const SkyState = schema(
+  {
+    tick: t.uint32().default(0), // the simulation step these positions belong to
+    pilots: t.map(PilotState), // keyed by session id, bots by bot-N
+    missiles: t.map(MissileState),
+  },
+  "SkyState",
+);
+export type SkyState = SchemaType<typeof SkyState>;
