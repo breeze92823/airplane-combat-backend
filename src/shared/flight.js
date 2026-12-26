@@ -1,6 +1,7 @@
 // The arcade flight model: one deterministic step per input. The client predicts with it and the
 // server decides with it. test/flight-vectors.json (both repos) pins its results.
 import { ARENA, BASE, BTN, FLIGHT, GROUND, GUN, LAUNCH, STEP } from './tuning.js'
+import { CORAL_ISLES } from './map.js'
 import { clamp, forward, lerp, smooth, wrapAngle, yawOf } from './math.js'
 
 // Everything a step reads or writes, in wire order (packFlight / unpackFlight).
@@ -85,11 +86,11 @@ export function stepFlight(s, input) {
     return false
   }
 
-  // Outside the arena the autopilot takes the stick until the jet is back in.
+  // Outside the arena the autopilot takes the stick until the jet is back in, around any base.
   const range = Math.hypot(s.x, s.z)
   if (range > ARENA.turnBack) s.auto = 1
   else if (range < ARENA.release) s.auto = 0
-  const aimYaw = s.auto ? yawOf(-s.x, -s.z) : input.aimYaw
+  const aimYaw = s.auto ? CORAL_ISLES.steerClear(s.x, s.z, yawOf(-s.x, -s.z)) : input.aimYaw
   const aimPitch = s.auto ? 0.04 : clamp(input.aimPitch, -F.maxPitch, F.maxPitch)
 
   // Throttle and boost tank.

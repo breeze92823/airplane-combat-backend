@@ -52,6 +52,15 @@ export const BASE = {
   parkY: 16.9, // m, a jet standing on its wheels
 }
 
+// Anti-aircraft guns around a base. Inside `range` strangers are shot down, and the owner is safe
+// but cannot shoot. Distances are from the middle of the deck, upwards too.
+export const AA = {
+  warn: 800, // m
+  range: 450, // m
+  damage: 10, // per burst...
+  every: 6, // ...steps: a healthy jet lasts 2 s
+}
+
 export const GUN = {
   stepsPerShot: 3, // 10 shots/s at 30 steps/s
   damage: 6,
@@ -81,7 +90,7 @@ export const MISSILE = {
 export const FLARE = { cooldown: 12, immune: 1.5 } // s
 
 export const HEALTH = { max: 100, regen: 8, regenDelay: 6 } // hp/s after s without damage
-export const PROTECT = { spawn: 3, comeback: 5 } // s of protection, counted from take-off
+export const PROTECT = { spawn: 3, comeback: 5 } // s of protection, counted from leaving the own base
 export const RESPAWN = { delay: 3 } // s (the Bloxity death screen replaces this in Phase 2)
 export const JET_RADIUS = 4 // m, against terrain and rocks
 

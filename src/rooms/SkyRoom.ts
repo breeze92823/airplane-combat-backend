@@ -106,7 +106,7 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       o.speed = s.speed;
       o.flags =
         (p.alive ? FLAG.ALIVE : 0) | (p.firing ? FLAG.FIRING : 0) | (p.boosting ? FLAG.BOOSTING : 0) |
-        (p.protect > 0 ? FLAG.PROTECTED : 0) | (p.alive && p.input.throttle < 0 ? FLAG.BRAKING : 0) |
+        (p.protect > 0 || sim.safe(p) ? FLAG.PROTECTED : 0) | (p.alive && p.input.throttle < 0 ? FLAG.BRAKING : 0) |
         (p.alive && p.s.ground ? FLAG.GROUND : 0);
       o.hp = Math.max(0, Math.ceil(p.hp));
       o.score = p.score;

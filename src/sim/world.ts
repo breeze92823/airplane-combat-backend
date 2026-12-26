@@ -1,10 +1,10 @@
 import {
-  ASSIST, BASE, BTN, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
+  AA, ASSIST, BASE, BTN, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
   SCORE, STEP, STREAKS, TICK_RATE,
 } from "../shared/tuning.js";
 import { cleanInput, createFlight, isBoosting, stepFlight } from "../shared/flight.js";
 import { angleTo, gunDirection, pickAssist } from "../shared/combat.js";
-import { CORAL_ISLES, crossesGate } from "../shared/map.js";
+import { baseDistance, CORAL_ISLES, crossesGate } from "../shared/map.js";
 import { clamp, forward, lerp, pitchOf, wrapAngle, yawOf } from "../shared/math.js";
 import { createBrain, safeInput, thinkBot, BOT_NAMES, type Brain } from "./bots.js";
 
@@ -14,7 +14,7 @@ import { createBrain, safeInput, thinkBot, BOT_NAMES, type Brain } from "./bots.
 export interface Vec { x: number; y: number; z: number }
 export interface Input { seq: number; aimYaw: number; aimPitch: number; throttle: number; roll: number; buttons: number; view: number }
 export type Flight = ReturnType<typeof createFlight>;
-export type Weapon = "guns" | "missile" | "crash";
+export type Weapon = "guns" | "missile" | "crash" | "aa";
 
 export interface Pilot {
   id: string;
@@ -41,6 +41,7 @@ export interface Pilot {
   deathsInARow: number;
   lastHurtAt: number; // tick
   lastHurtBy: string;
+  lastAttackAt: number; // tick lastHurtBy did it (base guns do not count)
   nemesis: string; // who took this pilot down last
   damage: Map<string, { amount: number; at: number }>;
   boosting: boolean;
@@ -100,7 +101,7 @@ export class SkySim {
       missiles: MISSILE.carried, reloads: [], flareIn: 0, immune: 0,
       lockId: "", lockT: 0, lockLost: 0,
       score: 0, kills: 0, deaths: 0, streak: 0, deathsInARow: 0,
-      lastHurtAt: -1e9, lastHurtBy: "", nemesis: "", damage: new Map(), boosting: false, firing: false,
+      lastHurtAt: -1e9, lastHurtBy: "", lastAttackAt: -1e9, nemesis: "", damage: new Map(), boosting: false, firing: false,
       queue: [], tokens: 0, starved: 0, ack: -1, input: idleInput(), buttons: 0,
       hist: new Float64Array(HIST * HIST_STRIDE), histFrom: 0,
       closeIn: 0, closePending: 0, gates: new Map(),
@@ -182,6 +183,7 @@ export class SkySim {
       this.recover(p);
     }
     this.stepMissiles();
+    if (this.tick % AA.every === 0) this.fireBaseGuns();
     for (const p of this.pilots.values()) {
       if (p.alive) {
         this.updateLock(p);
@@ -217,6 +219,8 @@ export class SkySim {
 
   private fly(p: Pilot, input: Input) {
     const s = p.s;
+    // Nobody shoots out of the safety of their base. The client leaves the button out the same way.
+    if (this.safe(p) && input.buttons & BTN.FIRE) input = { ...input, buttons: input.buttons & ~BTN.FIRE };
     const from = { x: s.x, y: s.y, z: s.z };
     const shot = stepFlight(s, input);
     p.boosting = isBoosting(s, input);
@@ -232,11 +236,39 @@ export class SkySim {
     if (pressed & BTN.FLARE) this.fireFlares(p);
     if (!p.alive) return;
     if (this.map.hits(s.x, s.y, s.z, JET_RADIUS)) {
-      const recent = (this.tick - p.lastHurtAt) * STEP < SCORE.creditWindow;
-      this.takeDown(p, recent ? this.pilots.get(p.lastHurtBy) : undefined, "crash");
+      this.takeDown(p, this.recentAttacker(p), "crash");
       return;
     }
     this.stuntGates(p, from);
+  }
+
+  // Who gets the credit when something else finishes this pilot off.
+  private recentAttacker(p: Pilot) {
+    return (this.tick - p.lastAttackAt) * STEP < SCORE.creditWindow ? this.pilots.get(p.lastHurtBy) : undefined;
+  }
+
+  // --- Home bases -----------------------------------------------------------------------
+  // At home: out of everybody's reach, guns off.
+  safe(p: Pilot) {
+    return p.alive && baseDistance(this.map.bases[p.base], p.s) < AA.range;
+  }
+
+  // One burst at every stranger in range of an owned base. Flares do not help.
+  private fireBaseGuns() {
+    for (const owner of this.pilots.values()) {
+      const base = this.map.bases[owner.base];
+      for (const v of this.pilots.values()) {
+        if (v === owner || !v.alive || v.protect > 0 || baseDistance(base, v.s) >= AA.range) continue;
+        v.hp -= AA.damage;
+        v.lastHurtAt = this.tick;
+        this.events.push({ type: "hurt", to: v.id, data: { by: "", amount: AA.damage, weapon: "aa" } });
+        if (v.hp > 0) continue;
+        // Luring somebody in earns the owner nothing; another attacker keeps the takedown.
+        v.damage.delete(owner.id);
+        const by = this.recentAttacker(v);
+        this.takeDown(v, by === owner ? undefined : by, "aa", owner.id);
+      }
+    }
   }
 
   // Timers, repair and respawning.
@@ -246,7 +278,7 @@ export class SkySim {
       if (p.respawnIn <= 0) this.spawn(p);
       return;
     }
-    if (!p.s.ground) p.protect = Math.max(0, p.protect - STEP);
+    if (!this.safe(p)) p.protect = Math.max(0, p.protect - STEP);
     p.flareIn = Math.max(0, p.flareIn - STEP);
     p.immune = Math.max(0, p.immune - STEP);
     p.closeIn = Math.max(0, p.closeIn - STEP);
@@ -275,6 +307,7 @@ export class SkySim {
     p.damage.clear();
     p.lastHurtAt = -1e9;
     p.lastHurtBy = "";
+    p.lastAttackAt = -1e9;
     p.histFrom = this.tick;
     p.starved = -SPAWN_WAIT; // the first input of a new life is a round trip away
     p.closePending = 0;
@@ -315,7 +348,7 @@ export class SkySim {
     const view = p.bot ? this.tick : clamp(input.view, this.tick - REWIND_TICKS, this.tick);
     const targets: (Vec & { p: Pilot })[] = [];
     for (const o of this.pilots.values()) {
-      if (o === p || !o.alive || o.protect > 0) continue;
+      if (o === p || !o.alive || o.protect > 0 || this.safe(o)) continue;
       targets.push({ ...this.positionAt(o, view), p: o });
     }
     const cone = p.bot ? ASSIST.desktop : p.touch ? ASSIST.touch : ASSIST.desktop;
@@ -354,14 +387,14 @@ export class SkySim {
   }
 
   canLock(p: Pilot, o: Pilot, dir: Vec): boolean {
-    if (!o || o === p || !o.alive || o.protect > 0 || o.immune > 0) return false;
+    if (!o || o === p || !o.alive || o.protect > 0 || o.immune > 0 || this.safe(o)) return false;
     if (Math.hypot(o.s.x - p.s.x, o.s.y - p.s.y, o.s.z - p.s.z) > MISSILE.lockRange) return false;
     if (angleTo(p.s, dir, o.s) > MISSILE.lockCone) return false;
     return this.map.clear(p.s, o.s) && !this.map.cloudBetween(p.s, o.s);
   }
 
   private updateLock(p: Pilot) {
-    if (p.missiles < 1 || p.s.auto || p.s.ground) return this.dropLock(p);
+    if (p.missiles < 1 || p.s.auto || this.safe(p)) return this.dropLock(p);
     const dir = gunDirection(p.s, p.input.aimYaw, p.input.aimPitch, { x: 0, y: 0, z: 0 });
     if (p.lockId) {
       const o = this.pilots.get(p.lockId);
@@ -386,7 +419,7 @@ export class SkySim {
   }
 
   private fireMissile(p: Pilot) {
-    if (p.missiles < 1 || p.lockT < MISSILE.lockTime - 1e-6 || p.s.auto) return;
+    if (p.missiles < 1 || p.lockT < MISSILE.lockTime - 1e-6 || p.s.auto || this.safe(p)) return;
     p.missiles--;
     p.reloads.push(MISSILE.reload);
     p.protect = 0;
@@ -413,7 +446,7 @@ export class SkySim {
     const d = { x: 0, y: 0, z: 0 };
     for (const m of this.missiles.values()) {
       const target = m.target ? this.pilots.get(m.target) : undefined;
-      if (target && target.alive && !this.map.inCloud(target.s)) {
+      if (target && target.alive && !this.map.inCloud(target.s) && !this.safe(target)) {
         const t = target.s;
         const dist = Math.hypot(t.x - m.x, t.y - m.y, t.z - m.z);
         // Aim a little ahead of a crossing jet.
@@ -460,11 +493,12 @@ export class SkySim {
 
   // --- Damage and takedowns ------------------------------------------------------------------------
   hurt(v: Pilot, by: Pilot | undefined, amount: number, weapon: Weapon) {
-    if (!v.alive || v.protect > 0 || by === v) return;
+    if (!v.alive || v.protect > 0 || by === v || this.safe(v)) return;
     v.hp -= amount;
     v.lastHurtAt = this.tick;
     if (by) {
       v.lastHurtBy = by.id;
+      v.lastAttackAt = this.tick;
       const d = v.damage.get(by.id);
       const fresh = d && (this.tick - d.at) * STEP < SCORE.assistWindow;
       v.damage.set(by.id, { amount: (fresh ? d.amount : 0) + amount, at: this.tick });
@@ -474,7 +508,8 @@ export class SkySim {
     if (v.hp <= 0) this.takeDown(v, by, weapon);
   }
 
-  takeDown(v: Pilot, by: Pilot | undefined, weapon: Weapon) {
+  // baseOf: whose base guns did it.
+  takeDown(v: Pilot, by: Pilot | undefined, weapon: Weapon, baseOf = "") {
     if (!v.alive) return;
     if (by === v) by = undefined;
     v.alive = false;
@@ -517,7 +552,7 @@ export class SkySim {
     this.events.push({
       type: "down",
       data: {
-        id: v.id, by: by?.id ?? "", weapon, points, payback, bounty, streak, assists,
+        id: v.id, by: by?.id ?? "", weapon, baseOf, points, payback, bounty, streak, assists,
         x: v.s.x, y: v.s.y, z: v.s.z,
       },
     });

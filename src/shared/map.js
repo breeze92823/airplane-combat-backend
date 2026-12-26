@@ -2,10 +2,11 @@
 //   heightAt(x, z)       terrain height, m (sea level is 0)
 //   hits(x, y, z, r)     is a ball touching land or a rock?
 //   bases                the five home bases: place, heading, parking spot, solid boxes
+//   steerClear(...)      a heading that goes around the bases' guns
 //   clear(a, b)          straight line free of land? (rocks are ignored: they are thin)
 //   inCloud(p) / cloudBetween(a, b)
-import { clamp, lerp, mulberry32, smooth, yawOf } from './math.js'
-import { BASE } from './tuning.js'
+import { clamp, lerp, mulberry32, smooth, wrapAngle, yawOf } from './math.js'
+import { AA, BASE } from './tuning.js'
 
 const SEABED = -40
 
@@ -45,12 +46,17 @@ export function archPoints(a, segments = 10) {
   return out
 }
 
+// The four gun turrets on a base's deck (x, z in the base's own axes) and the height of their barrels.
+export const BASE_GUNS = [{ x: -46, z: -116 }, { x: 46, z: -116 }, { x: -46, z: 118 }, { x: 46, z: 118 }]
+export const GUN_Y = BASE.deck + 7
+
 // A base's solid parts in its own axes: the runway points to -z, +x is right, y is up from the sea.
 // The client draws exactly these boxes.
 export const BASE_PARTS = {
   deck: { x: 0, y: BASE.deck / 2 + 1, z: 0, w: 110, h: BASE.deck - 2, d: 260 },
   hangar: { x: -36, y: BASE.deck + 8, z: 72, w: 32, h: 16, d: 42 },
   tower: { x: 42, y: BASE.deck + 16, z: 92, w: 10, h: 32, d: 10 },
+  ...Object.fromEntries(BASE_GUNS.map((g, i) => [`gun${i}`, { ...g, y: BASE.deck + 4, w: 8, h: 8, d: 8 }])),
 }
 export const BASE_PARK = { x: 0, z: 92 } // where the owner's jet waits
 export const BASE_PADS = [{ x: 36, z: 46 }, { x: 36, z: 8 }] // parking spots of the two duplicates
@@ -74,6 +80,9 @@ function placeBases(turn) {
     return b
   })
 }
+
+// How far a point is from base b, the way its guns measure it.
+export const baseDistance = (b, p) => Math.hypot(p.x - b.x, p.y - BASE.deck, p.z - b.z)
 
 // Is a ball touching something solid of base b?
 function hitsBase(b, x, y, z, r) {
@@ -170,6 +179,24 @@ export function createMap(def) {
     return true
   }
 
+  // The heading closest to `yaw` that stays out of every base's guns (except base `skip`), whatever
+  // the height. Inside their range it leads straight out.
+  function steerClear(x, z, yaw, skip = -1) {
+    const keep = AA.range + 70
+    for (const b of bases) {
+      if (b.index === skip) continue
+      const dx = b.x - x
+      const dz = b.z - z
+      const dist = Math.hypot(dx, dz)
+      if (dist > keep + 650) continue
+      const at = yawOf(dx, dz)
+      const off = wrapAngle(yaw - at)
+      const half = dist > keep ? Math.asin(keep / dist) : Math.min(Math.PI, Math.PI / 2 + (keep - dist) / 60)
+      if (Math.abs(off) < half) return wrapAngle(at + (off < 0 ? -half : half))
+    }
+    return yaw
+  }
+
   const inCloud = (p) => clouds.some((c) => Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) < c.r)
   function cloudBetween(a, b) {
     for (const c of clouds) {
@@ -179,7 +206,7 @@ export function createMap(def) {
     return false
   }
 
-  return { ...def, heightAt, hits, clear, inCloud, cloudBetween, capsules, clouds, bases }
+  return { ...def, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases }
 }
 
 // Did the move a -> b pass through a stunt gate (a disc facing along its yaw)?

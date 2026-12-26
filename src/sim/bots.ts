@@ -57,6 +57,7 @@ function avoid(sim: SkySim, p: Pilot, aim: { yaw: number; pitch: number }): bool
 // Flies a jet whose player is away: gentle circles, clear of land.
 export function safeInput(sim: SkySim, p: Pilot): Partial<Input> {
   const aim = { yaw: p.s.yaw + 0.25, pitch: clamp((260 - p.s.y) / 400, -0.3, 0.3) };
+  aim.yaw = sim.map.steerClear(p.s.x, p.s.z, aim.yaw, p.base);
   avoid(sim, p, aim);
   return { aimYaw: wrapAngle(aim.yaw), aimPitch: aim.pitch, throttle: 0 };
 }
@@ -68,7 +69,7 @@ function chooseTarget(sim: SkySim, p: Pilot, b: Brain) {
   let best = Infinity;
   b.target = "";
   for (const o of sim.pilots.values()) {
-    if (o === p || !o.alive || o.protect > 0) continue;
+    if (o === p || !o.alive || o.protect > 0 || sim.safe(o)) continue;
     const n = chasers.get(o.id) ?? 0;
     if (!o.bot && n >= 2) continue;
     const cost = Math.hypot(o.s.x - p.s.x, o.s.y - p.s.y, o.s.z - p.s.z) * (0.6 + sim.random() * 0.8) * (1 + n * 0.5);
@@ -91,7 +92,7 @@ export function thinkBot(sim: SkySim, p: Pilot): Input {
   b.wobble += STEP;
   b.retarget -= STEP;
   let target = sim.pilots.get(b.target);
-  if (b.retarget <= 0 || !target?.alive || target.s.ground) {
+  if (b.retarget <= 0 || !target?.alive || sim.safe(target)) {
     chooseTarget(sim, p, b);
     b.retarget = 4 + sim.random() * 5;
     target = sim.pilots.get(b.target);
@@ -145,6 +146,7 @@ export function thinkBot(sim: SkySim, p: Pilot): Input {
 
   aim.pitch = Math.max(aim.pitch, clamp((45 - s.y) / 60, -1, 0.5)); // stay off the water
   if (Math.hypot(s.x, s.z) > ARENA.warn - 100) aim.yaw = yawOf(-s.x, -s.z);
+  aim.yaw = sim.map.steerClear(s.x, s.z, aim.yaw, p.base);
   const busy = avoid(sim, p, aim);
 
   if (target?.alive && !busy) {

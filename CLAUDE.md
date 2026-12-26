@@ -10,6 +10,7 @@ Colyseus 0.18 + TypeScript. The client is `../Jet-clash`; the plan is `../FIGHTE
 - `src/sim/bots.ts`: bots fly through the same inputs as people. They fill the room to 5 and leave one by one; an empty room has none.
 - `src/rooms/SkyRoom.ts`: room `sky`, 5 players. Runs the sim, copies it into `schema/SkyState.ts` right before each 20 Hz patch (only there: changing state during a join breaks newcomers' decoding).
 - Bases: every pilot, bot or human, owns one of the 5 in `map.bases` (`Pilot.base`) for as long as they stay. A joining human takes over a bot's. Everybody spawns parked there; spawn protection only counts down after take-off.
+- Base guns (`fireBaseGuns`, `AA`): strangers inside 450 m of an owned base die in 2 s. They earn the owner nothing; an attacker of the last 5 s keeps the takedown. `safe(p)` = inside the own base: no damage, no locks, own weapons off.
 - Input: `input` { seq, aimYaw, aimPitch, throttle, roll, buttons, view }, one per step. `cleanInput` clamps or drops it. Each client may use one step per tick (a token bucket covers bursts), so flooding gains nothing. After 8 ticks without input the server flies on and counts `ack` up itself; after 30 the autopilot takes over. `view` is the server tick the shooter was looking at.
 - To the client: `me` (private, every patch: exact flight state, `ack`, ammo, lock, warnings), private `spawn` `hit` `hurt` `bonus`, broadcast `down` `flare` `boom`.
 - Identity: **none yet**. Ids are the server's session ids; a `userId` from a client is ignored. Phase 2 adds token verification and saves.
