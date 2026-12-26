@@ -3,6 +3,7 @@ import assert from "assert";
 import { AA, ARENA, BASE, BTN, CASH, GROUND, GUN, HEALTH, MAX_CHASERS, MISSILE, PROTECT, SCORE, TICK_RATE, WING } from "../src/shared/tuning.js";
 import { createFlight } from "../src/shared/flight.js";
 import { mulberry32 } from "../src/shared/math.js";
+import { SHIP_KINDS, shipAt, SHIPS } from "../src/shared/ships.js";
 import { SkySim, type Pilot } from "../src/sim/world.js";
 
 const seconds = (n: number) => Math.round(n * TICK_RATE);
@@ -439,6 +440,44 @@ describe("home bases", () => {
     send(sim, p);
     sim.step();
     assert.ok(!p.alive);
+  });
+});
+
+describe("buildings and ships", () => {
+  it("are solid where they stand and where they have sailed to", () => {
+    const { sim, a } = duel();
+    for (const p of sim.map.places) {
+      const part = p.parts[0];
+      assert.ok(sim.map.hits(p.x + (part.x * Math.cos(p.yaw) + part.z * Math.sin(p.yaw)), p.y0 + part.y, p.z + (part.z * Math.cos(p.yaw) - part.x * Math.sin(p.yaw)), 1), p.kind);
+    }
+    for (const t of [0, 100, 5000]) {
+      for (const ship of SHIPS) {
+        const at = shipAt(ship, t, { x: 0, z: 0, yaw: 0 });
+        assert.ok(sim.map.hits(at.x, 4, at.z, 1, t));
+        assert.ok(!sim.map.hits(at.x, 4, at.z, 1), "nothing there without a time");
+        assert.ok(!sim.map.hits(at.x, 4, at.z, 1, t + 40), "it sailed on");
+      }
+    }
+    const at = shipAt(SHIPS[1], sim.time + 1, { x: 0, z: 0, yaw: 0 });
+    place(sim, a, at.x, 8, at.z - 70, Math.PI);
+    a.protect = 0;
+    for (let t = 0; t < seconds(1.5) && a.alive; t++) { send(sim, a); sim.step(); }
+    assert.ok(!a.alive, "flew into the cargo ship");
+  });
+
+  it("ships keep clear of land, bases, rocks and each other", () => {
+    const { sim } = duel();
+    const reachOf = (i: number): number => (SHIP_KINDS as any)[SHIPS[i].kind].reach;
+    const at = SHIPS.map(() => ({ x: 0, z: 0, yaw: 0 }));
+    for (let t = 0; t < 3600; t += 7) {
+      SHIPS.forEach((s, i) => shipAt(s, t, at[i]));
+      at.forEach((p, i) => {
+        const reach = reachOf(i);
+        assert.ok(sim.map.heightAt(p.x, p.z) < -10);
+        for (let a = 0; a < 6.2; a += 0.52) assert.ok(!sim.map.hits(p.x + Math.cos(a) * reach, 6, p.z + Math.sin(a) * reach, 2), `${SHIPS[i].kind} ${i}`);
+        for (let k = 0; k < i; k++) assert.ok(Math.hypot(p.x - at[k].x, p.z - at[k].z) > reach + reachOf(k));
+      });
+    }
   });
 });
 

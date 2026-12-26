@@ -87,6 +87,10 @@ const idleInput = (): Input => ({ seq: 0, aimYaw: 0, aimPitch: 0, throttle: 0, r
 
 export class SkySim {
   tick = 0;
+  // Seconds since the room opened: ships sail by it.
+  get time() {
+    return this.tick * STEP;
+  }
   pilots = new Map<string, Pilot>();
   missiles = new Map<string, Missile>();
   events: SimEvent[] = [];
@@ -266,7 +270,7 @@ export class SkySim {
     if (pressed & BTN.MISSILE) this.fireMissile(p);
     if (pressed & BTN.FLARE) this.fireFlares(p);
     if (!p.alive) return;
-    if (this.map.hits(s.x, s.y, s.z, JET_RADIUS)) {
+    if (this.map.hits(s.x, s.y, s.z, JET_RADIUS, this.time)) {
       this.takeDown(p, this.recentAttacker(p), "crash");
       return;
     }
@@ -512,7 +516,7 @@ export class SkySim {
       m.z += d.z * MISSILE.speed * STEP;
       m.life -= STEP;
 
-      let boom = m.life <= 0 || m.y < 0 || this.map.hits(m.x, m.y, m.z, 1);
+      let boom = m.life <= 0 || m.y < 0 || this.map.hits(m.x, m.y, m.z, 1, this.time);
       for (const o of this.pilots.values()) {
         // Only the locked jet: a stray missile never surprises a bystander.
         if (!o.alive || o.id !== m.target) continue;
@@ -656,7 +660,7 @@ export class SkySim {
     if (p.closeIn > 0 || p.protect > 0 || p.s.speed < CLOSE.minSpeed) return;
     const s = p.s;
     const land = this.map.heightAt(s.x, s.z);
-    let near = (land > 6 && s.y - land < CLOSE.ground) || this.map.hits(s.x, s.y, s.z, CLOSE.ground);
+    let near = (land > 6 && s.y - land < CLOSE.ground) || this.map.hits(s.x, s.y, s.z, CLOSE.ground, this.time);
     if (!near) {
       for (const o of this.pilots.values()) {
         if (this.allies(o, p) || !o.alive || Math.abs(o.s.x - s.x) > CLOSE.jet) continue;

@@ -2,11 +2,12 @@
 
 Colyseus 0.18 + TypeScript. The client is `../Jet-clash`; the plan is `../FIGHTER_JET_PROMPT.md`. GitHub: `breeze92823/airplane-combat-backend`; ask before pushing or deploying.
 
-- `npm start` (tsx watch, port 2567), `npm test` (mocha; one shared booted server, `test/server.ts`), `npm run loadtest` (5 scripted clients: step time, CPU, bandwidth), `npm run build`. `BOT_FILL=0` turns bots off.
+- `npm start` (tsx watch, port 2567), `npm test` (mocha; one shared booted server on a free port, `test/server.ts`), `npm run loadtest` (5 scripted clients: step time, CPU, bandwidth), `npm run build`. `BOT_FILL=0` turns bots off.
 - **`src/shared/` is copied from the client repo**: never edit it here, edit there and run `npm run sync`. `test/Flight.test.ts` pins it with `test/flight-vectors.json`.
 
 ## How it works
 - `src/sim/world.ts` `SkySim`: the whole fight with no networking, one `step()` = 1/30 s. Guns (hitscan, spread, latency rewind capped at `REWIND_TICKS`), locks, missiles, flares, damage, takedowns, streaks, payback, bounty, assists, close calls, stunt routes, spawns. Test rules here.
+- `sim.time` (s since the room opened) places the ships: pass it to `map.hits`. `npx tsx scripts/mapcheck.ts [seeds]` checks stunt gates, take-offs and bot crashes after a change to the map.
 - `src/sim/bots.ts`: bots fly through the same inputs as people. They fill the room to 5 and leave one by one; an empty room has none.
 - `src/rooms/SkyRoom.ts`: room `sky`, 5 players. Runs the sim, copies it into `schema/SkyState.ts` right before each 20 Hz patch (only there: changing state during a join breaks newcomers' decoding).
 - Bases: every pilot, bot or human, owns one of the 5 in `map.bases` (`Pilot.base`) for as long as they stay. A joining human takes over a bot's. Everybody spawns parked there; spawn protection only counts down after take-off.

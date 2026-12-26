@@ -1,13 +1,17 @@
 // Map builder: one definition gives the client its scenery and the server its collisions.
 //   heightAt(x, z)       terrain height, m (sea level is 0), read from `grid`
 //   grid                 the heights, baked once: both sides collide with exactly the surface the client draws
-//   hits(x, y, z, r)     is a ball touching land or a rock?
+//   hits(x, y, z, r, time)  is a ball touching land, a rock or a building? With the time (s, the
+//                        server's tick): or a ship?
+//   places, ships        buildings (places.js) and ships (ships.js)
 //   bases                the five home bases: place, heading, parking spot, solid boxes
 //   steerClear(...)      a heading that goes around the bases' guns
 //   clear(a, b)          straight line free of land? (rocks are ignored: they are thin)
 //   inCloud(p) / cloudBetween(a, b)
 import { clamp, lerp, mulberry32, smooth, wrapAngle, yawOf } from './math.js'
 import { AA, BASE } from './tuning.js'
+import { buildPlaces } from './places.js'
+import { SHIP_KINDS, shipAt, SHIPS } from './ships.js'
 
 const SEABED = -40
 export const GRID = { half: 2000, cell: 10 } // m: the baked square, and between two heights
@@ -125,18 +129,22 @@ export const baseDistance = (b, p) => Math.hypot(p.x - b.x, p.y - BASE.deck, p.z
 
 // Is a ball touching something solid of base b?
 function hitsBase(b, x, y, z, r) {
+  return hitsBoxes(b, 0, BASE_PARTS, BASE_REACH, x, y, z, r)
+}
+// The same for anything made of boxes: at { x, z, yaw }, standing on height y0.
+function hitsBoxes(b, y0, parts, far, x, y, z, r) {
   const dx = x - b.x
   const dz = z - b.z
-  const reach = BASE_REACH + r
+  const reach = far + r
   if (Math.abs(dx) > reach || Math.abs(dz) > reach) return false
   const c = Math.cos(b.yaw)
   const s = Math.sin(b.yaw)
   const lx = dx * c - dz * s
   const lz = dx * s + dz * c
-  for (const k in BASE_PARTS) {
-    const p = BASE_PARTS[k]
+  for (const k in parts) {
+    const p = parts[k]
     const ox = Math.max(0, Math.abs(lx - p.x) - p.w / 2)
-    const oy = Math.max(0, Math.abs(y - p.y) - p.h / 2)
+    const oy = Math.max(0, Math.abs(y - y0 - p.y) - p.h / 2)
     const oz = Math.max(0, Math.abs(lz - p.z) - p.d / 2)
     if (ox * ox + oy * oy + oz * oz < r * r) return true
   }
@@ -265,13 +273,24 @@ export function createMap(def) {
     clouds.push({ x: Math.cos(a) * d, y: 260 + rand() * 330, z: Math.sin(a) * d, r: 85 + rand() * 60 })
   }
 
-  function hits(x, y, z, r) {
+  const places = buildPlaces(def, heightAt)
+  const at = { x: 0, z: 0, yaw: 0 }
+  function hits(x, y, z, r, time) {
     if (y - r < heightAt(x, z)) return true
     for (const c of capsules) {
       if (Math.abs(x - c.ax) > 260 || Math.abs(z - c.az) > 260) continue
       if (segmentDistance(x, y, z, c) < c.r + r) return true
     }
     for (const b of bases) if (hitsBase(b, x, y, z, r)) return true
+    for (const p of places) if (hitsBoxes(p, p.y0, p.parts, 62, x, y, z, r)) return true
+    if (time !== undefined && y < 40 + r) {
+      for (const s of SHIPS) {
+        // Its whole circle is out of reach: no need to know where it is.
+        const kind = SHIP_KINDS[s.kind]
+        if (Math.abs(Math.hypot(x - s.x, z - s.z) - s.r) > kind.reach + r) continue
+        if (hitsBoxes(shipAt(s, time, at), 0, kind.parts, kind.reach, x, y, z, r)) return true
+      }
+    }
     return false
   }
 
@@ -320,7 +339,7 @@ export function createMap(def) {
     return false
   }
 
-  return { ...def, grid, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases }
+  return { ...def, grid, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases, places, ships: SHIPS }
 }
 
 // Did the move a -> b pass through a stunt gate (a disc facing along its yaw)?
@@ -387,6 +406,18 @@ export const CORAL_ISLES = createMap({
       ],
     },
     { id: 'needles', name: 'The Needles', gates: [{ x: 612, y: 75, z: 1140, yaw: 0.19, r: 48 }] },
+  ],
+  places: [
+    { kind: 'lighthouse', island: 7, angle: 2.4, inland: 12 },
+    { kind: 'lighthouse', island: 2, angle: -0.5, inland: 12 },
+    { kind: 'lighthouse', island: 5, angle: 1.9, inland: 12 },
+    { kind: 'harbour', island: 4, angle: 3.6 },
+    { kind: 'harbour', island: 3, angle: 0.35 },
+    { kind: 'radar', x: -1180, z: -700 },
+    { kind: 'radar', x: -80, z: -1480, yaw: 2 },
+    { kind: 'turbine', x: 1160, z: 600, yaw: 0.6 },
+    { kind: 'turbine', x: 1240, z: 680, yaw: 0.6 },
+    { kind: 'turbine', x: 1310, z: 590, yaw: 0.6 },
   ],
   baseTurn: (8 * Math.PI) / 180, // the bases sit in the gaps between the islands
 })

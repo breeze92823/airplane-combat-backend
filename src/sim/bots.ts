@@ -48,7 +48,7 @@ function avoid(sim: SkySim, p: Pilot, aim: { yaw: number; pitch: number }): bool
     probe.x = s.x + d.x * k;
     probe.y = s.y + d.y * k;
     probe.z = s.z + d.z * k;
-    if (!sim.map.hits(probe.x, probe.y, probe.z, 26)) continue;
+    if (!sim.map.hits(probe.x, probe.y, probe.z, 26, sim.time)) continue;
     // Climb, and turn to whichever side is lower.
     const l = sim.map.heightAt(s.x - Math.sin(s.yaw + 0.7) * k, s.z - Math.cos(s.yaw + 0.7) * k);
     const r = sim.map.heightAt(s.x - Math.sin(s.yaw - 0.7) * k, s.z - Math.cos(s.yaw - 0.7) * k);
