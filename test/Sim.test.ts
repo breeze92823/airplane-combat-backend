@@ -442,6 +442,68 @@ describe("home bases", () => {
   });
 });
 
+describe("landing", () => {
+  it("brings the jet to its parking spot from anywhere over the base, repaired and rearmed", () => {
+    const rand = mulberry32(12);
+    const times: number[] = [];
+    for (let i = 0; i < 250; i++) {
+      const sim = new SkySim(0, mulberry32(1), 0);
+      for (let k = 0; k <= i % 5; k++) sim.addPilot(`p${k}`, "P");
+      const p = sim.pilots.get(`p${i % 5}`);
+      const base = sim.map.bases[p.base];
+      const w = rand() * 7, r = rand() * 330;
+      place(sim, p, base.x + Math.cos(w) * r, 60 + rand() * 250, base.z + Math.sin(w) * r, rand() * 6.28 - 3.14);
+      p.s.speed = 75 + rand() * 125;
+      p.s.pitch = rand() - 0.5;
+      p.hp = 20;
+      p.missiles = 0;
+      p.reloads = [5, 7];
+      let t = 0;
+      for (; t < seconds(60) && p.s.ground !== GROUND.PARKED; t++) {
+        const was = { ...p.s };
+        send(sim, p, { buttons: t ? BTN.FIRE | BTN.MISSILE : BTN.LAND, aimYaw: 1, aimPitch: -1 });
+        sim.step();
+        const moved = Math.hypot(p.s.x - was.x, p.s.y - was.y, p.s.z - was.z);
+        assert.ok(p.alive && p.s.y >= BASE.parkY && moved < 210 / TICK_RATE, `run ${i}: ${moved} m in a step`);
+        assert.ok(sim.safe(p));
+      }
+      times.push(t / TICK_RATE);
+      assert.deepStrictEqual([p.s.x, p.s.y, p.s.z, p.s.speed, p.s.ground], [base.park.x, BASE.parkY, base.park.z, 0, GROUND.PARKED], `run ${i}`);
+      assert.deepStrictEqual([p.hp, p.missiles, p.reloads.length], [HEALTH.max, MISSILE.carried, 0]);
+    }
+    times.sort((x, y) => x - y);
+    console.log(`      landing takes ${times[0].toFixed(1)} to ${times.at(-1).toFixed(1)} s, usually ${times[125].toFixed(1)} s`);
+    assert.ok(times.at(-1) < 30);
+  });
+
+  it("only works at the own base, and the jet can take off again", () => {
+    const { sim, a, b } = duel();
+    for (const [base, lands] of [[b.base, false], [a.base, true]] as const) {
+      const at = sim.map.bases[base];
+      place(sim, a, at.x, 200, at.z, 0);
+      a.protect = 1;
+      send(sim, a, { buttons: BTN.LAND });
+      sim.step();
+      assert.strictEqual(a.s.ground === GROUND.LANDING, lands);
+    }
+    for (let t = 0; t < seconds(40) && a.s.ground !== GROUND.PARKED; t++) { send(sim, a); sim.step(); }
+    send(sim, a, { buttons: BTN.LAUNCH });
+    for (let t = 0; t < seconds(4); t++) { sim.step(); send(sim, a, { aimPitch: 0.1 }); }
+    assert.ok(a.alive && a.s.ground === GROUND.AIR);
+  });
+
+  it("finishes by itself when the player drops out, and duplicates on their pads wait", () => {
+    const sim = new SkySim(0, mulberry32(2));
+    const a = sim.addPilot("a", "A");
+    const at = sim.map.bases[a.base];
+    place(sim, a, at.x, 200, at.z, 0);
+    send(sim, a, { buttons: BTN.LAND });
+    for (let t = 0; t < seconds(40); t++) sim.step();
+    assert.strictEqual(a.s.ground, GROUND.PARKED);
+    for (const i of [0, 1]) assert.strictEqual(sim.pilots.get(`a/${i}`).s.ground, GROUND.PARKED);
+  });
+});
+
 describe("money", () => {
   // Brings v down in one go, wherever it is.
   function down(sim: SkySim, v: Pilot, by: Pilot) {

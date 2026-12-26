@@ -247,6 +247,8 @@ export class SkySim {
 
   private fly(p: Pilot, input: Input) {
     const s = p.s;
+    s.home = p.base;
+    const landing = s.ground === GROUND.LANDING;
     // Nobody shoots out of the safety of their base. The client leaves the button out the same way.
     if (this.safe(p) && input.buttons & BTN.FIRE) input = { ...input, buttons: input.buttons & ~BTN.FIRE };
     const from = { x: s.x, y: s.y, z: s.z };
@@ -255,6 +257,7 @@ export class SkySim {
     p.firing = !!(input.buttons & BTN.FIRE) && !s.hot && !s.auto && !s.ground;
     const pressed = input.buttons & ~p.buttons;
     p.buttons = input.buttons;
+    if (landing && s.ground === GROUND.PARKED) this.service(p);
     if (s.ground) return; // on the runway: no weapons, and nothing to crash into
     if (shot) {
       p.protect = 0;
@@ -276,9 +279,19 @@ export class SkySim {
   }
 
   // --- Home bases -----------------------------------------------------------------------
-  // At home: out of everybody's reach, guns off.
+  // At home, and on the way in: out of everybody's reach, guns off.
   safe(p: Pilot) {
-    return p.alive && baseDistance(this.map.bases[p.base], p.s) < AA.range;
+    return p.alive && (p.s.ground > 0 || baseDistance(this.map.bases[p.base], p.s) < AA.range);
+  }
+
+  // Landed: as good as new.
+  private service(p: Pilot) {
+    p.hp = p.maxHp;
+    p.missiles = MISSILE.carried;
+    p.reloads = [];
+    p.flareIn = 0;
+    p.protect = PROTECT.spawn;
+    p.damage.clear();
   }
 
   // One burst at every stranger in range of an owned base. Flares do not help.
@@ -325,7 +338,7 @@ export class SkySim {
   spawn(p: Pilot) {
     const base = this.map.bases[p.base];
     const at = p.leader ? base.pads[p.slot] : base.park;
-    p.s = createFlight(at.x, at.y, at.z, at.yaw, 0, GROUND.PARKED);
+    p.s = createFlight(at.x, at.y, at.z, at.yaw, 0, GROUND.PARKED, p.base);
     p.hp = p.maxHp;
     p.alive = true;
     p.protect = p.deathsInARow >= 2 ? PROTECT.comeback : PROTECT.spawn;

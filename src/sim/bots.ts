@@ -166,7 +166,7 @@ export function thinkBot(sim: SkySim, p: Pilot): Input {
     // On its runway: take off after a second or two, not all in the same moment. A duplicate follows
     // its leader up.
     const lead = sim.pilots.get(p.leader);
-    const ready = !p.leader || (!!lead?.alive && lead.s.ground !== GROUND.PARKED);
+    const ready = !p.leader || (!!lead?.alive && (lead.s.ground === GROUND.AIR || lead.s.ground === GROUND.ROLLING));
     const go = ready && s.ground === GROUND.PARKED && sim.random() < STEP / (p.leader ? 0.5 : 1.5);
     p.input = { seq: 0, aimYaw: s.yaw, aimPitch: 0, throttle: 0, roll: 0, buttons: go ? BTN.LAUNCH : 0, view: sim.tick };
     return p.input;

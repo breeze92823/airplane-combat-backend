@@ -10,8 +10,8 @@ const vectors = JSON.parse(readFileSync("test/flight-vectors.json", "utf8"));
 describe("flight model", () => {
   for (const c of vectors.flight) {
     it(`matches the shared vectors: ${c.name}`, () => {
-      const [x, y, z, yaw, pitch, ground] = c.start;
-      const s = createFlight(x, y, z, yaw, pitch, ground);
+      const [x, y, z, yaw, pitch, ground, home] = c.start;
+      const s = createFlight(x, y, z, yaw, pitch, ground, home);
       let shots = 0;
       for (const [n, input] of c.runs) for (let i = 0; i < n; i++) if (stepFlight(s, { ...vectors.idle, ...input })) shots++;
       assert.strictEqual(shots, c.shots);
@@ -36,6 +36,6 @@ describe("flight model", () => {
     }
     const c = cleanInput({ ...ok, aimYaw: 1e6, aimPitch: 99, throttle: 50, roll: -7, buttons: 0xffff, view: "x" });
     assert.ok(Math.abs(c.aimYaw) <= Math.PI + 1e-9 && c.aimPitch < 1.4);
-    assert.deepStrictEqual([c.throttle, c.roll, c.buttons, c.view], [1, -1, 15, 0]);
+    assert.deepStrictEqual([c.throttle, c.roll, c.buttons, c.view], [1, -1, 31, 0]);
   });
 });

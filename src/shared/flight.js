@@ -1,17 +1,17 @@
 // The arcade flight model: one deterministic step per input. The client predicts with it and the
 // server decides with it. test/flight-vectors.json (both repos) pins its results.
-import { ARENA, BASE, BTN, FLIGHT, GROUND, GUN, LAUNCH, STEP } from './tuning.js'
-import { CORAL_ISLES } from './map.js'
+import { AA, ARENA, BASE, BTN, FLIGHT, GROUND, GUN, LANDING, LAUNCH, STEP } from './tuning.js'
+import { BASE_PARK, baseDistance, baseToWorld, CORAL_ISLES } from './map.js'
 import { clamp, forward, lerp, smooth, wrapAngle, yawOf } from './math.js'
 
 // Everything a step reads or writes, in wire order (packFlight / unpackFlight).
 export const FLIGHT_FIELDS = [
   'x', 'y', 'z', 'yaw', 'pitch', 'yawRate', 'pitchRate', 'roll', 'speed',
   'boost', 'boostLock', 'rollT', 'rollDir', 'rollWait',
-  'heat', 'hot', 'shotWait', 'auto', 'ground',
+  'heat', 'hot', 'shotWait', 'auto', 'ground', 'home',
 ]
 
-export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0, ground = GROUND.AIR) {
+export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0, ground = GROUND.AIR, home = 0) {
   return {
     x, y, z, yaw, pitch,
     yawRate: 0, pitchRate: 0, roll: 0, speed: ground ? 0 : FLIGHT.cruise,
@@ -19,7 +19,8 @@ export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0, ground =
     rollT: 0, rollDir: 0, rollWait: 0, // barrel roll: s left, +1 = right, s until the next
     heat: 0, hot: 0, shotWait: 0, // guns
     auto: 0, // 1 = outside the arena, the autopilot is turning back
-    ground, // GROUND: standing on the runway, taking off or flying
+    ground, // GROUND: standing on the runway, taking off, landing or flying
+    home, // index of the own base
   }
 }
 
@@ -47,7 +48,7 @@ export function cleanInput(m) {
     aimPitch: clamp(m.aimPitch, -FLIGHT.maxPitch, FLIGHT.maxPitch),
     throttle: Math.sign(m.throttle),
     roll: Math.sign(m.roll),
-    buttons: m.buttons & 15,
+    buttons: m.buttons & 31,
     view: finite(m.view) ? m.view : 0, // server tick the shooter was looking at
   }
 }
@@ -63,8 +64,72 @@ export const isBoosting = (s, input) => !s.ground && !s.auto && input.throttle >
 
 const dir = { x: 0, y: 0, z: 0 }
 
+// One step of the automatic landing. It holds no state of its own: the place decides what comes next,
+// and a bad approach goes around.
+function stepLanding(s) {
+  const L = LANDING
+  const b = CORAL_ISLES.bases[s.home]
+  const c = Math.cos(b.yaw)
+  const n = Math.sin(b.yaw)
+  let x = (s.x - b.x) * c - (s.z - b.z) * n
+  let z = (s.x - b.x) * n + (s.z - b.z) * c
+  const place = () => {
+    const w = baseToWorld(b, x, z)
+    s.x = w.x
+    s.z = w.z
+  }
+
+  if (s.y === BASE.parkY) {
+    // Rolling out on the deck.
+    const left = z - BASE_PARK.z
+    s.speed = Math.min(s.speed, Math.sqrt(2 * L.brake * Math.max(0, left)))
+    if (left < 0.3) {
+      x = BASE_PARK.x
+      z = BASE_PARK.z
+      place()
+      Object.assign(s, { yaw: b.yaw, pitch: 0, roll: 0, yawRate: 0, pitchRate: 0, speed: 0, boost: 1, boostLock: 0, heat: 0, hot: 0, ground: GROUND.PARKED })
+      return
+    }
+    z -= s.speed * STEP
+    x += (BASE_PARK.x - x) * 0.15
+    s.yaw = wrapAngle(s.yaw + wrapAngle(b.yaw - s.yaw) * 0.3)
+    s.pitch *= 0.75
+    s.roll *= 0.75
+    place()
+    return
+  }
+
+  const run = z - L.touch // m to the deck
+  const slope = BASE.parkY + Math.max(0, run) * L.slope
+  const off = wrapAngle(s.yaw - b.yaw)
+  const lined = z > L.far || (run > 0 && Math.abs(off) < 1.2 && Math.abs(x) < run * 0.6 + 3 && s.y < slope + run * 0.5 + 4)
+  const want = lined
+    ? clamp(x * 0.025, -1.1, 1.1) // left of the runway heading when right of the line
+    : yawOf((x < 0 ? -L.side : L.side) - x, L.far + 90 - z)
+  const turn = clamp(wrapAngle(want - off), -L.turn * STEP, L.turn * STEP)
+  s.yaw = wrapAngle(s.yaw + turn)
+  s.roll += ((turn / (L.turn * STEP)) * 0.9 - s.roll) * 0.14
+  const top = lined && z <= L.far ? L.touchSpeed : L.speed
+  s.speed += clamp(top - s.speed, -FLIGHT.decel * STEP, FLIGHT.accel * STEP)
+
+  const heading = s.yaw - b.yaw
+  let climb = ((lined ? slope : L.height) - s.y) * 1.5
+  if (lined && run > 0) climb -= Math.cos(heading) * s.speed * L.slope
+  climb = clamp(climb, -60, 45)
+  s.y += climb * STEP
+  s.pitch += (clamp(Math.atan2(climb, s.speed) * 0.7 + 0.04, -0.5, 0.4) - s.pitch) * 0.12
+  x -= Math.sin(heading) * s.speed * STEP
+  z -= Math.cos(heading) * s.speed * STEP
+  place()
+  if (lined && z <= L.touch) {
+    s.y = BASE.parkY // wheels down
+    s.speed = Math.min(s.speed, L.touchSpeed)
+  }
+}
+
 // On the runway: wait for LAUNCH, then roll, lift off and climb clear before handing over the stick.
 function stepGround(s, input) {
+  if (s.ground === GROUND.LANDING) return stepLanding(s)
   if (s.ground === GROUND.PARKED) {
     if (!(input.buttons & BTN.LAUNCH)) return
     s.ground = GROUND.ROLLING
@@ -81,6 +146,11 @@ function stepGround(s, input) {
 // Advances `s` by STEP seconds. Returns true when the guns fire a shot this step.
 export function stepFlight(s, input) {
   const F = FLIGHT
+  // LAND works anywhere the own base's guns reach.
+  if (!s.ground && input.buttons & BTN.LAND && baseDistance(CORAL_ISLES.bases[s.home], s) < AA.range) {
+    s.ground = GROUND.LANDING
+    s.rollT = s.rollWait = s.auto = 0
+  }
   if (s.ground) {
     stepGround(s, input)
     return false

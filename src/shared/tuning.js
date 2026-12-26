@@ -7,7 +7,7 @@ export const STEP = 1 / TICK_RATE // s
 export const PATCH_MS = 50 // server state is sent at 20 Hz
 
 // Bits of input.buttons.
-export const BTN = { FIRE: 1, MISSILE: 2, FLARE: 4, LAUNCH: 8 }
+export const BTN = { FIRE: 1, MISSILE: 2, FLARE: 4, LAUNCH: 8, LAND: 16 }
 
 export const FLIGHT = {
   cruise: 120, // m/s
@@ -34,14 +34,29 @@ export const FLIGHT = {
   ceiling: 1000, // m
 }
 
-// flight state `ground`: in the air, waiting on the runway, or taking off (the jet steers itself).
-export const GROUND = { AIR: 0, PARKED: 1, ROLLING: 2 }
+// flight state `ground`: in the air, waiting on the runway, taking off or landing (the
+// jet steers itself in both).
+export const GROUND = { AIR: 0, PARKED: 1, ROLLING: 2, LANDING: 3 }
 export const LAUNCH = {
   accel: 60, // m/s^2 along the runway
   liftSpeed: 85, // m/s the nose comes up at
   climb: rad(14), // pitch of the climb-out
   ease: 0.09, // fraction of the way the nose moves to it each step
   clear: 14, // m climbed before the player takes over
+}
+
+// The automatic landing, in the base's own axes (the runway points to -z): out behind the base on one
+// side, a turn onto the centre line, down the glide slope, and a hard stop on the parking spot.
+export const LANDING = {
+  turn: 1.9, // rad/s
+  speed: 95, // m/s in the pattern
+  touchSpeed: 75, // m/s on the slope
+  brake: 85, // m/s^2 on the deck
+  height: 90, // m, clear of the tower
+  side: 150, // m beside the centre line on the way out
+  far: 330, // m behind the middle of the base where it may turn in
+  touch: 126, // m behind the middle: the rear edge of the deck
+  slope: 0.2,
 }
 
 // Home bases (map.js places them). Their deck is a box on the water, long side along the runway.
