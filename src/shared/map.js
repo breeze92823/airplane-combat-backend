@@ -3,6 +3,7 @@
 //   grid                 the heights, baked once: both sides collide with exactly the surface the client draws
 //   hits(x, y, z, r, time)  is a ball touching land, a rock or a building? With the time (s, the
 //                        server's tick): or a ship?
+//   targets              balloons, fuel tanks, cargo to shoot (targets.js)
 //   places, ships        buildings (places.js) and ships (ships.js)
 //   bases                the five home bases: place, heading, parking spot, solid boxes
 //   steerClear(...)      a heading that goes around the bases' guns
@@ -12,6 +13,7 @@ import { clamp, lerp, mulberry32, smooth, wrapAngle, yawOf } from './math.js'
 import { AA, BASE } from './tuning.js'
 import { buildPlaces } from './places.js'
 import { SHIP_KINDS, shipAt, SHIPS } from './ships.js'
+import { buildTargets } from './targets.js'
 
 const SEABED = -40
 export const GRID = { half: 2000, cell: 10 } // m: the baked square, and between two heights
@@ -339,7 +341,9 @@ export function createMap(def) {
     return false
   }
 
-  return { ...def, grid, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases, places, ships: SHIPS }
+  const targets = buildTargets({ places, bases, islands, ships: SHIPS, heightAt })
+
+  return { ...def, grid, targets, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases, places, ships: SHIPS }
 }
 
 // Did the move a -> b pass through a stunt gate (a disc facing along its yaw)?

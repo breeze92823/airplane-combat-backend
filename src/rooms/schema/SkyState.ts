@@ -49,6 +49,7 @@ export const SkyState = schema(
     tick: t.uint32().default(0), // the simulation step these positions belong to
     pilots: t.map(PilotState), // keyed by session id, bots by bot-N
     missiles: t.map(MissileState),
+    targets: t.uint32().default(0), // one bit per map.targets: still there
   },
   "SkyState",
 );

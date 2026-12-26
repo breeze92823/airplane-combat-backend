@@ -1,3 +1,4 @@
+import { TARGET_KINDS, TARGET_RESPAWN, targetAt } from "../shared/targets.js";
 import {
   AA, ASSIST, BASE, BTN, CASH, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
   SCORE, STEP, STREAKS, TICK_RATE, WING,
@@ -85,6 +86,9 @@ const AUTOPILOT_TICKS = 30; // after this long it flies safely instead of repeat
 const map = CORAL_ISLES;
 const idleInput = (): Input => ({ seq: 0, aimYaw: 0, aimPitch: 0, throttle: 0, roll: 0, buttons: 0, view: 0 });
 
+type TargetKind = keyof typeof TARGET_KINDS;
+type Target = { index: number; kind: string; x: number; y: number; z: number; drift: number };
+
 export class SkySim {
   tick = 0;
   // Seconds since the room opened: ships sail by it.
@@ -93,6 +97,8 @@ export class SkySim {
   }
   pilots = new Map<string, Pilot>();
   missiles = new Map<string, Missile>();
+  // Balloons, tanks, cargo (map.targets): health left, and the tick a destroyed one is back.
+  targets: { health: number; back: number }[] = map.targets.map((t: Target) => ({ health: TARGET_KINDS[t.kind as TargetKind].health, back: 0 }));
   events: SimEvent[] = [];
   readonly map = map;
   private nextId = 1;
@@ -214,6 +220,9 @@ export class SkySim {
       } else this.consume(p);
       this.recover(p);
     }
+    this.targets.forEach((t, i) => {
+      if (t.health <= 0 && this.tick >= t.back) t.health = TARGET_KINDS[map.targets[i].kind as TargetKind].health;
+    });
     this.stepMissiles();
     if (this.tick % AA.every === 0) this.fireBaseGuns();
     for (const p of this.pilots.values()) {
@@ -398,7 +407,9 @@ export class SkySim {
       targets.push({ ...this.positionAt(o, view), p: o });
     }
     const cone = p.bot ? ASSIST.desktop : p.touch ? ASSIST.touch : ASSIST.desktop;
-    const aimed = pickAssist(s, dir, targets, cone, GUN.range);
+    // People can also shoot at the scenery. Jets always come first for the aim assist.
+    const things = p.bot ? [] : (map.targets as Target[]).filter((t) => this.targets[t.index].health > 0).map((t) => ({ ...targetAt(t, this.time, { x: 0, y: 0, z: 0 }), t }));
+    const aimed = pickAssist(s, dir, targets, cone, GUN.range) ?? pickAssist(s, dir, things, cone, GUN.range);
     if (aimed) {
       const len = Math.hypot(aimed.x - s.x, aimed.y - s.y, aimed.z - s.z);
       dir.x = (aimed.x - s.x) / len;
@@ -422,7 +433,32 @@ export class SkySim {
       hit = t.p;
       hitAt = t;
     }
-    if (hit && this.map.clear(s, hitAt)) this.hurt(hit, p, GUN.damage, "guns");
+    let thing: number = -1;
+    for (const o of things) {
+      const x = o.x - s.x, y = o.y - s.y, z = o.z - s.z;
+      const along = x * dir.x + y * dir.y + z * dir.z;
+      if (along <= 0 || along > nearest) continue;
+      if (Math.hypot(x - dir.x * along, y - dir.y * along, z - dir.z * along) > TARGET_KINDS[o.t.kind as TargetKind].radius) continue;
+      nearest = along;
+      thing = o.t.index;
+      hitAt = o;
+    }
+    if (thing >= 0) {
+      if (this.map.clear(s, hitAt)) this.hitTarget(thing, p);
+    } else if (hit && this.map.clear(s, hitAt)) this.hurt(hit, p, GUN.damage, "guns");
+  }
+
+  private hitTarget(i: number, by: Pilot) {
+    const t = this.targets[i];
+    t.health -= GUN.damage;
+    this.events.push({ type: "hit", to: by.id, data: { id: "", amount: GUN.damage, weapon: "guns", target: i } });
+    if (t.health > 0) return;
+    t.back = this.tick + Math.round(TARGET_RESPAWN / STEP);
+    const kind = TARGET_KINDS[map.targets[i].kind as TargetKind];
+    by.score += kind.points;
+    by.cash += kind.cash;
+    this.events.push({ type: "pop", data: { i, by: by.id } });
+    this.events.push({ type: "cash", to: by.id, data: { amount: kind.cash, kind: map.targets[i].kind, repeat: 0 } });
   }
 
   // --- Missiles and flares ---------------------------------------------------------------------

@@ -4,6 +4,7 @@ import { AA, ARENA, BASE, BTN, CASH, GROUND, GUN, HEALTH, MAX_CHASERS, MISSILE, 
 import { createFlight } from "../src/shared/flight.js";
 import { mulberry32 } from "../src/shared/math.js";
 import { SHIP_KINDS, shipAt, SHIPS } from "../src/shared/ships.js";
+import { targetAt } from "../src/shared/targets.js";
 import { SkySim, type Pilot } from "../src/sim/world.js";
 
 const seconds = (n: number) => Math.round(n * TICK_RATE);
@@ -477,6 +478,36 @@ describe("buildings and ships", () => {
         for (let a = 0; a < 6.2; a += 0.52) assert.ok(!sim.map.hits(p.x + Math.cos(a) * reach, 6, p.z + Math.sin(a) * reach, 2), `${SHIPS[i].kind} ${i}`);
         for (let k = 0; k < i; k++) assert.ok(Math.hypot(p.x - at[k].x, p.z - at[k].z) > reach + reachOf(k));
       });
+    }
+  });
+});
+
+describe("balloons, tanks and cargo", () => {
+  it("pay a little once, come back later, and leave bots out", () => {
+    const { sim, a } = duel();
+    assert.ok(sim.map.targets.length <= 32 && sim.map.targets.length >= 14, "they fit into the bits of the state");
+    for (const kind of ["balloon", "tank", "cargo"]) assert.ok(sim.map.targets.some((t: any) => t.kind === kind), kind);
+    const t = sim.map.targets.find((o: any) => o.kind === "balloon");
+    const shootAt = () => {
+      const at = targetAt(t, sim.time, { x: 0, y: 0, z: 0 });
+      place(sim, a, at.x, at.y, at.z + 260, 0);
+      a.hp = 100;
+      for (let k = 0; k < seconds(1); k++) { send(sim, a, { buttons: BTN.FIRE }); sim.step(); }
+    };
+    shootAt();
+    assert.strictEqual(ofType(sim, "pop").length, 1);
+    assert.deepStrictEqual([a.cash, a.score, sim.targets[t.index].health <= 0], [5, 5, true]);
+    shootAt();
+    assert.strictEqual(a.cash, 5, "nothing left to shoot");
+    for (let k = 0; k < seconds(90); k++) { a.protect = 1; a.s.x = a.s.z = 0; a.s.y = 700; sim.step(); }
+    assert.ok(sim.targets[t.index].health > 0, "back again");
+  });
+
+  it("stand in the open: not in land, not near a base", () => {
+    const { sim } = duel();
+    for (const t of sim.map.targets) {
+      assert.ok(sim.map.heightAt(t.x, t.z) < t.y, `${t.kind} ${t.index}`);
+      if (t.kind !== "tank") for (const b of sim.map.bases) assert.ok(Math.hypot(b.x - t.x, b.z - t.z) > AA.range + 60);
     }
   });
 });

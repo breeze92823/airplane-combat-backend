@@ -18,7 +18,7 @@ export function cleanName(raw: unknown): string {
  *
  * Client -> server: `input` { seq, aimYaw, aimPitch, throttle, roll, buttons, view }.
  * Server -> client: `me` (private, every patch: see sendMe), and the sim's events, private or to all:
- * spawn, hit, hurt, bonus, cash | down, flare, boom.
+ * spawn, hit, hurt, bonus, cash | down, flare, boom, pop.
  */
 export class SkyRoom extends Room<{ state: SkyState }> {
   state = new SkyState();
@@ -85,6 +85,9 @@ export class SkyRoom extends Room<{ state: SkyState }> {
   private sync() {
     const { sim, state } = this;
     state.tick = sim.tick;
+    let targets = 0;
+    sim.targets.forEach((t, i) => { if (t.health > 0) targets |= 1 << i; });
+    state.targets = targets >>> 0;
     for (const id of [...state.pilots.keys()]) if (!sim.pilots.has(id)) state.pilots.delete(id);
     for (const p of sim.pilots.values()) {
       let o = state.pilots.get(p.id);
