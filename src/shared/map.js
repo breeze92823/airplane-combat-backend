@@ -1,5 +1,6 @@
 // Map builder: one definition gives the client its scenery and the server its collisions.
-//   heightAt(x, z)       terrain height, m (sea level is 0)
+//   heightAt(x, z)       terrain height, m (sea level is 0), read from `grid`
+//   grid                 the heights, baked once: both sides collide with exactly the surface the client draws
 //   hits(x, y, z, r)     is a ball touching land or a rock?
 //   bases                the five home bases: place, heading, parking spot, solid boxes
 //   steerClear(...)      a heading that goes around the bases' guns
@@ -9,6 +10,9 @@ import { clamp, lerp, mulberry32, smooth, wrapAngle, yawOf } from './math.js'
 import { AA, BASE } from './tuning.js'
 
 const SEABED = -40
+export const GRID = { half: 2000, cell: 10 } // m: the baked square, and between two heights
+// Corners a, b, c, d in order around a square: is it folded along a-c (or along b-d)?
+export const splits = (a, b, c, d) => Math.abs(a - c) < Math.abs(b - d)
 
 function hash(ix, iz, seed) {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed, 974711)) | 0
@@ -25,6 +29,40 @@ function valueNoise(x, z, seed) {
     lerp(hash(ix, iz + 1, seed), hash(ix + 1, iz + 1, seed), u),
     v,
   )
+}
+
+// Smooth noise with slopes instead of steps, -1..1 or so.
+const DIRS = [[1, 0], [0.7071, 0.7071], [0, 1], [-0.7071, 0.7071], [-1, 0], [-0.7071, -0.7071], [0, -1], [0.7071, -0.7071]]
+function slopeNoise(x, z, seed) {
+  const ix = Math.floor(x)
+  const iz = Math.floor(z)
+  const fx = x - ix
+  const fz = z - iz
+  const at = (i, k) => {
+    const d = DIRS[Math.floor(hash(ix + i, iz + k, seed) * 8)]
+    return d[0] * (fx - i) + d[1] * (fz - k)
+  }
+  const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10)
+  const v = fz * fz * fz * (fz * (fz * 6 - 15) + 10)
+  return lerp(lerp(at(0, 0), at(1, 0), u), lerp(at(0, 1), at(1, 1), u), v) * 1.5
+}
+// Ridged fractal, 0..1: sharp crests, and finer ridges only where the coarser ones are high, which
+// leaves the valleys smooth as if water had worn them.
+function ridges(x, z, seed, octaves) {
+  let sum = 0
+  let size = 0.55
+  let keep = 1
+  for (let i = 0; i < octaves; i++) {
+    let r = 1 - Math.abs(slopeNoise(x, z, seed + i * 13))
+    r = r * r * keep
+    keep = clamp(r * 1.7, 0, 1)
+    sum += r * size
+    size *= 0.5
+    const t = x * 1.62 - z * 1.18 // turned as well as shrunk, so the octaves do not line up
+    z = x * 1.18 + z * 1.62
+    x = t
+  }
+  return clamp(sum, 0, 1)
 }
 
 function segmentDistance(px, py, pz, c) {
@@ -107,25 +145,50 @@ function hitsBase(b, x, y, z, r) {
 
 export function createMap(def) {
   const { islands, trenches, seed } = def
+  const bases = placeBases(def.baseTurn)
 
-  function heightAt(x, z) {
+  // The land as a formula. Only used to bake the grid: too slow to ask for all the time.
+  function shape(x, z) {
     let h = SEABED
     let n = -1
+    let ridge = 0
     for (const isl of islands) {
-      const d = Math.hypot(x - isl.x, z - isl.z)
+      const dx = x - isl.x
+      const dz = z - isl.z
+      const d = Math.sqrt(dx * dx + dz * dz)
       if (d > isl.r * 1.75) continue
-      if (n < 0) n = valueNoise(x / 170, z / 170, seed) * 0.7 + valueNoise(x / 62, z / 62, seed + 1) * 0.3
+      if (n < 0) {
+        n = valueNoise(x / 170, z / 170, seed) * 0.7 + valueNoise(x / 62, z / 62, seed + 1) * 0.3
+        ridge = ridges(x / 260, z / 260, seed + 5, 5)
+      }
       const t = 1 - (d / isl.r) * (0.78 + n * 0.44) // 1 at the centre, 0 at the shore
       if (t < -0.35) continue
       let y
       if (t < 0) y = lerp(-2, SEABED, -t / 0.35)
       else {
         y = -2 + smooth(t / 0.12) * 9 // beach
-        if (isl.kind === 'mesa') y += (smooth((t - 0.2) / 0.12) * 0.55 + smooth((t - 0.5) / 0.1) * 0.45) * isl.h
-        else if (isl.kind === 'volcano') {
-          y += Math.pow(smooth((t - 0.1) / 0.95), 1.25) * isl.h * (0.9 + n * 0.2)
+        if (isl.kind === 'mesa') {
+          // Two cliffs whose edges the ridges fray into gullies and buttes, cut into ledges.
+          const e = t + (ridge - 0.42) * 0.16
+          const up = (smooth((e - 0.2) / 0.09) * 0.55 + smooth((e - 0.5) / 0.08) * 0.45) * isl.h
+          const ledge = isl.h / 7
+          const q = up / ledge
+          const f = Math.floor(q)
+          y += lerp(up, (f + smooth((q - f - 0.25) / 0.5)) * ledge, 0.7) + ridge * 14 * smooth((t - 0.15) / 0.2)
+        } else if (isl.kind === 'volcano') {
+          const cone = Math.pow(smooth((t - 0.1) / 0.95), 1.25) * isl.h * (0.9 + n * 0.2)
+          // Gullies run straight down the cone: noise over the direction, hardly changing with distance.
+          const ux = d > 1 ? dx / d : 0
+          const uz = d > 1 ? dz / d : 0
+          const worn = ridges(ux * 3.4 + d * 0.0009, uz * 3.4 - d * 0.0007, seed + 90, 4)
+          const slope = smooth((t - 0.12) / 0.22) * smooth((0.86 - t) / 0.2)
+          y += cone + slope * ((worn - 0.5) * 95 + (ridge - 0.4) * 34)
           if (t > 0.86) y -= smooth((t - 0.86) / 0.1) * isl.h * 0.24 // crater
-        } else y += Math.pow(smooth((t - 0.12) / 0.88), 1.2) * isl.h * (0.55 + n * 0.9)
+        } else {
+          const foot = smooth((t - 0.1) / 0.3)
+          y += Math.pow(smooth((t - 0.1) / 0.9), 1.1) * isl.h * (0.5 + n * 0.3) + foot * (ridge - 0.18) * isl.h * 0.95
+        }
+        if (y < 1.5 && t > 0.1) y = 1.5 // valleys end above the sea
       }
       if (y > h) h = y
     }
@@ -137,10 +200,51 @@ export function createMap(def) {
       const d = Math.hypot(x - c.ax - vx * t, z - c.az - vz * t)
       if (d < c.width) h = lerp(c.floor, h, smooth((d - c.width * 0.5) / (c.width * 0.5)))
     }
+    // A pass in front of every runway, low enough for a jet that climbs out hands off.
+    for (const b of h > 8 ? bases : []) {
+      const dx = x - b.x
+      const dz = z - b.z
+      const ahead = -dx * Math.sin(b.yaw) - dz * Math.cos(b.yaw)
+      const side = Math.abs(dx * Math.cos(b.yaw) - dz * Math.sin(b.yaw))
+      const top = Math.max(8, (ahead - 130) * 0.07)
+      if (ahead < 0 || ahead > 1500 || side > 190 || h <= top) continue
+      h = lerp(top, h, smooth((side - 60) / 130))
+    }
     return h
   }
 
-  const bases = placeBases(def.baseTurn)
+  const N = GRID.half * 2 / GRID.cell + 1 // points along a side
+  const heights = new Float32Array(N * N).fill(SEABED)
+  for (const isl of islands) {
+    // Only around the islands: the rest is open sea.
+    const cell = (v) => clamp(Math.round((v + GRID.half) / GRID.cell), 0, N - 1)
+    const reach = isl.r * 1.75
+    for (let j = cell(isl.z - reach); j <= cell(isl.z + reach); j++) {
+      for (let i = cell(isl.x - reach); i <= cell(isl.x + reach); i++) {
+        if (heights[j * N + i] === SEABED) heights[j * N + i] = shape(i * GRID.cell - GRID.half, j * GRID.cell - GRID.half)
+      }
+    }
+  }
+  const grid = { heights, n: N, cell: GRID.cell, half: GRID.half }
+
+  // On the triangles themselves, so what you see is what you hit. Each square is split along its
+  // flatter diagonal (`splits`), which keeps ridges sharp.
+  function heightAt(x, z) {
+    const u = (x + GRID.half) / GRID.cell
+    const v = (z + GRID.half) / GRID.cell
+    if (!(u >= 0 && v >= 0 && u < N - 1 && v < N - 1)) return SEABED
+    const i = Math.floor(u)
+    const j = Math.floor(v)
+    const o = j * N + i
+    const a = heights[o]
+    const b = heights[o + 1]
+    const c = heights[o + N + 1]
+    const d = heights[o + N]
+    const p = u - i
+    const q = v - j
+    if (splits(a, b, c, d)) return p > q ? a + (b - a) * p + (c - b) * q : a + (c - d) * p + (d - a) * q
+    return p + q < 1 ? a + (b - a) * p + (d - a) * q : c + (d - c) * (1 - p) + (b - c) * (1 - q)
+  }
 
   // Rocks: arches and sea stacks as capsules.
   const capsules = []
@@ -216,7 +320,7 @@ export function createMap(def) {
     return false
   }
 
-  return { ...def, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases }
+  return { ...def, grid, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases }
 }
 
 // Did the move a -> b pass through a stunt gate (a disc facing along its yaw)?
