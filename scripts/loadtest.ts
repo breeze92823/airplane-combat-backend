@@ -5,7 +5,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
 const PORT = 2599;
-const PLAYERS = 16;
+const PLAYERS = 5;
 const SECONDS = 20;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

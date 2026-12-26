@@ -1,6 +1,6 @@
 import assert from "assert";
 
-import { BTN, GUN, HEALTH, MISSILE, SCORE, TICK_RATE } from "../src/shared/tuning.js";
+import { ARENA, BASE, BTN, GROUND, GUN, HEALTH, MISSILE, PROTECT, SCORE, TICK_RATE } from "../src/shared/tuning.js";
 import { createFlight } from "../src/shared/flight.js";
 import { mulberry32 } from "../src/shared/math.js";
 import { SkySim, type Pilot } from "../src/sim/world.js";
@@ -187,7 +187,8 @@ describe("takedowns and score", () => {
     sim.hurt(b, a, 70, "guns");
     assert.deepStrictEqual([a.score, c.score, a.kills, b.deaths], [SCORE.takedown, SCORE.assist, 1, 1]);
     assert.strictEqual(b.nemesis, "a");
-    sim.spawn(b, false);
+    sim.spawn(b);
+    b.s.ground = GROUND.AIR;
     b.protect = 0;
     a.streak = 5;
     sim.hurt(a, b, 100, "guns");
@@ -207,7 +208,7 @@ describe("takedowns and score", () => {
     }
   });
 
-  it("respawns after 3 s, protected, with a kinder spawn after two deaths in a row", () => {
+  it("respawns on the own runway after 3 s, protected for longer after two deaths in a row", () => {
     const { sim, a, b } = duel();
     for (const want of [3, 5]) {
       b.protect = 0;
@@ -215,6 +216,8 @@ describe("takedowns and score", () => {
       for (let t = 0; t < seconds(3) + 2 && !b.alive; t++) sim.step();
       assert.ok(b.alive && b.protect > want - 0.2 && b.protect <= want);
       assert.strictEqual(b.hp, HEALTH.max);
+      const at = sim.map.bases[b.base].park;
+      assert.deepStrictEqual([b.s.x, b.s.y, b.s.z, b.s.ground], [at.x, at.y, at.z, GROUND.PARKED]);
     }
   });
 
@@ -266,21 +269,94 @@ describe("cheating", () => {
   });
 });
 
-describe("bots", () => {
-  it("fill the room to 10 and leave one by one as humans join", () => {
-    const sim = new SkySim(10, mulberry32(2));
-    const count = () => [...sim.pilots.values()].filter((p) => p.bot).length;
-    for (let h = 1; h <= 12; h++) {
-      sim.addPilot(`h${h}`, `H${h}`);
-      assert.strictEqual(count(), Math.max(0, 10 - h));
+describe("home bases", () => {
+  it("stand in open sea, evenly spaced and well inside the arena", () => {
+    const { map } = new SkySim(0);
+    assert.strictEqual(map.bases.length, BASE.count);
+    for (const b of map.bases) {
+      assert.ok(Math.hypot(b.x, b.z) + 450 < ARENA.turnBack);
+      for (let a = 0; a < 7; a += 0.2) assert.ok(map.heightAt(b.x + Math.cos(a) * 200, b.z + Math.sin(a) * 200) < 0);
+      for (const o of map.bases) if (o !== b) assert.ok(Math.hypot(o.x - b.x, o.z - b.z) > 2300);
+      assert.ok(map.hits(b.x, BASE.deck, b.z, 1), "the deck is solid");
+      assert.ok(!map.hits(b.park.x, b.park.y + 3, b.park.z, 4), "the parking spot is free");
     }
-    for (let h = 12; h >= 1; h--) sim.removePilot(`h${h}`);
+  });
+
+  it("hold a new player on the runway, safe, until they launch", () => {
+    const sim = new SkySim(0, mulberry32(1));
+    const a = sim.addPilot("a", "A");
+    const b = sim.addPilot("b", "B");
+    const at = { ...a.s };
+    for (let t = 0; t < seconds(20); t++) {
+      send(sim, a, { throttle: 1, buttons: BTN.FIRE | BTN.FLARE | BTN.MISSILE });
+      sim.step();
+    }
+    assert.deepStrictEqual([a.s.x, a.s.y, a.s.z, a.s.ground, a.firing, a.flareIn], [at.x, at.y, at.z, GROUND.PARKED, false, 0]);
+    sim.hurt(a, b, 50, "guns");
+    assert.strictEqual(a.hp, HEALTH.max);
+    assert.ok(!sim.canLock(b, a, { x: 0, y: 0, z: -1 }));
+    // An idle player is not flown away either.
+    for (let t = 0; t < seconds(20); t++) sim.step();
+    assert.strictEqual(a.s.ground, GROUND.PARKED);
+  });
+
+  it("launch every jet cleanly, whatever the player aims at, and start the protection in the air", () => {
+    for (let base = 0; base < BASE.count; base++) {
+      const sim = new SkySim(0, mulberry32(1));
+      for (let i = 0; i <= base; i++) sim.addPilot(`p${i}`, "P");
+      const p = sim.pilots.get(`p${base}`);
+      assert.strictEqual(p.base, base);
+      send(sim, p, { buttons: BTN.LAUNCH });
+      let t = 0;
+      for (; t < seconds(6) && (t === 0 || p.s.ground); t++) {
+        sim.step();
+        send(sim, p, { aimYaw: 2, aimPitch: -1 });
+      }
+      assert.ok(t < seconds(4), `${t} steps`);
+      assert.ok(p.alive && p.s.speed > 100 && p.protect > PROTECT.spawn - 0.1);
+      // Straight on, hands off: out of the base and over the sea without touching anything.
+      for (let k = 0; k < seconds(3); k++) { send(sim, p, { aimPitch: 0.1 }); sim.step(); }
+      assert.ok(p.alive);
+      assert.strictEqual(p.protect, 0);
+    }
+  });
+
+  it("are solid: flying into the deck is a crash", () => {
+    const sim = new SkySim(0, mulberry32(1));
+    const p = sim.addPilot("a", "A");
+    const b = sim.map.bases[2];
+    place(sim, p, b.x, BASE.deck + 1, b.z, 0);
+    send(sim, p);
+    sim.step();
+    assert.ok(!p.alive);
+  });
+});
+
+describe("bots", () => {
+  it("fill the room to 5, one base each, and leave one by one as humans join", () => {
+    const sim = new SkySim(undefined, mulberry32(2));
+    const count = () => [...sim.pilots.values()].filter((p) => p.bot).length;
+    const check = (humans: number) => {
+      assert.strictEqual(count(), 5 - humans);
+      assert.deepStrictEqual([...sim.pilots.values()].map((p) => p.base).sort(), [0, 1, 2, 3, 4]);
+    };
+    for (let h = 1; h <= 5; h++) {
+      sim.addPilot(`h${h}`, `H${h}`);
+      check(h);
+    }
+    const kept = sim.pilots.get("h1").base;
+    for (let h = 5; h >= 2; h--) {
+      sim.removePilot(`h${h}`);
+      check(h - 1);
+    }
+    assert.strictEqual(sim.pilots.get("h1").base, kept, "nobody is moved to another base");
+    sim.removePilot("h1");
     assert.strictEqual(sim.pilots.size, 0, "no bots without humans");
   });
 
   it("put on a fight for 5 minutes without piling into the scenery", () => {
-    const sim = new SkySim(10, mulberry32(9));
-    sim.addPilot("h", "H"); // idle: flies itself
+    const sim = new SkySim(undefined, mulberry32(9));
+    place(sim, sim.addPilot("h", "H"), 0, 300, 1100, 0); // idle: flies itself until shot down, then waits at its base
     const downs: Record<string, number> = { guns: 0, missile: 0, crash: 0 };
     for (let t = 0; t < seconds(300); t++) {
       sim.step();
@@ -289,7 +365,7 @@ describe("bots", () => {
       for (const p of sim.pilots.values()) assert.ok(Number.isFinite(p.s.x + p.s.y + p.s.z));
     }
     console.log("      ", JSON.stringify(downs), "idle human deaths:", sim.pilots.get("h").deaths);
-    assert.ok(downs.guns + downs.missile >= 20, "they fight");
+    assert.ok(downs.guns + downs.missile >= 8, "they fight"); // 2 per bot
     assert.ok(downs.crash <= (downs.guns + downs.missile) * 0.25, "they can fly");
   });
 });

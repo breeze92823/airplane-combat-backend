@@ -1,9 +1,11 @@
 // Map builder: one definition gives the client its scenery and the server its collisions.
 //   heightAt(x, z)       terrain height, m (sea level is 0)
 //   hits(x, y, z, r)     is a ball touching land or a rock?
+//   bases                the five home bases: place, heading, parking spot, solid boxes
 //   clear(a, b)          straight line free of land? (rocks are ignored: they are thin)
 //   inCloud(p) / cloudBetween(a, b)
-import { clamp, lerp, mulberry32, smooth } from './math.js'
+import { clamp, lerp, mulberry32, smooth, yawOf } from './math.js'
+import { BASE } from './tuning.js'
 
 const SEABED = -40
 
@@ -43,6 +45,56 @@ export function archPoints(a, segments = 10) {
   return out
 }
 
+// A base's solid parts in its own axes: the runway points to -z, +x is right, y is up from the sea.
+// The client draws exactly these boxes.
+export const BASE_PARTS = {
+  deck: { x: 0, y: BASE.deck / 2 + 1, z: 0, w: 110, h: BASE.deck - 2, d: 260 },
+  hangar: { x: -36, y: BASE.deck + 8, z: 72, w: 32, h: 16, d: 42 },
+  tower: { x: 42, y: BASE.deck + 16, z: 92, w: 10, h: 32, d: 10 },
+}
+export const BASE_PARK = { x: 0, z: 92 } // where the owner's jet waits
+export const BASE_PADS = [{ x: 36, z: 46 }, { x: 36, z: 8 }] // parking spots of the two duplicates
+const BASE_REACH = 160 // m, nothing solid further from the middle of a base
+
+// A point in a base's own axes -> the world.
+export function baseToWorld(b, x, z) {
+  const c = Math.cos(b.yaw)
+  const s = Math.sin(b.yaw)
+  return { x: b.x + x * c + z * s, z: b.z - x * s + z * c }
+}
+
+// Evenly spaced on a ring, every runway pointing at the middle of the map.
+function placeBases(turn) {
+  return Array.from({ length: BASE.count }, (_, index) => {
+    const a = turn + (index / BASE.count) * Math.PI * 2
+    const x = Math.cos(a) * BASE.ring
+    const z = Math.sin(a) * BASE.ring
+    const b = { index, x, z, yaw: yawOf(-x, -z) }
+    b.park = { ...baseToWorld(b, BASE_PARK.x, BASE_PARK.z), y: BASE.parkY, yaw: b.yaw }
+    return b
+  })
+}
+
+// Is a ball touching something solid of base b?
+function hitsBase(b, x, y, z, r) {
+  const dx = x - b.x
+  const dz = z - b.z
+  const reach = BASE_REACH + r
+  if (Math.abs(dx) > reach || Math.abs(dz) > reach) return false
+  const c = Math.cos(b.yaw)
+  const s = Math.sin(b.yaw)
+  const lx = dx * c - dz * s
+  const lz = dx * s + dz * c
+  for (const k in BASE_PARTS) {
+    const p = BASE_PARTS[k]
+    const ox = Math.max(0, Math.abs(lx - p.x) - p.w / 2)
+    const oy = Math.max(0, Math.abs(y - p.y) - p.h / 2)
+    const oz = Math.max(0, Math.abs(lz - p.z) - p.d / 2)
+    if (ox * ox + oy * oy + oz * oz < r * r) return true
+  }
+  return false
+}
+
 export function createMap(def) {
   const { islands, trenches, seed } = def
 
@@ -78,6 +130,8 @@ export function createMap(def) {
     return h
   }
 
+  const bases = placeBases(def.baseTurn)
+
   // Rocks: arches and sea stacks as capsules.
   const capsules = []
   for (const a of def.arches) {
@@ -103,6 +157,7 @@ export function createMap(def) {
       if (Math.abs(x - c.ax) > 260 || Math.abs(z - c.az) > 260) continue
       if (segmentDistance(x, y, z, c) < c.r + r) return true
     }
+    for (const b of bases) if (hitsBase(b, x, y, z, r)) return true
     return false
   }
 
@@ -124,7 +179,7 @@ export function createMap(def) {
     return false
   }
 
-  return { ...def, heightAt, hits, clear, inCloud, cloudBetween, capsules, clouds }
+  return { ...def, heightAt, hits, clear, inCloud, cloudBetween, capsules, clouds, bases }
 }
 
 // Did the move a -> b pass through a stunt gate (a disc facing along its yaw)?
@@ -192,5 +247,5 @@ export const CORAL_ISLES = createMap({
     },
     { id: 'needles', name: 'The Needles', gates: [{ x: 612, y: 75, z: 1140, yaw: 0.19, r: 48 }] },
   ],
-  spawnRing: { radius: 1450, y: 300, slots: 14 },
+  baseTurn: (8 * Math.PI) / 180, // the bases sit in the gaps between the islands
 })

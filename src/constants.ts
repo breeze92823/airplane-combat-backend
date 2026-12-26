@@ -1,10 +1,9 @@
 // Server settings. Gameplay numbers are in shared/tuning.js.
 
-// Players per room. deploy.yml reads this line and sends it as `roomSize`.
-export const ROOM_MAX_CLIENTS = 16;
+// Players per room, one home base each (BASE.count in shared/tuning.js). deploy.yml reads this line and sends it as `roomSize`.
+export const ROOM_MAX_CLIENTS = 5;
 
 export const NAME_MAX = 20; // display name length
-export const PAINTS = 8; // jet colours (client config.js PAINTS)
 
 // Inputs come at 30/s; the slack covers bursts after a network hiccup. Past it Colyseus drops the client.
 export const MESSAGES_PER_SECOND = 120;

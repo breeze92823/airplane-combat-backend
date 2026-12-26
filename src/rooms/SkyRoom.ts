@@ -1,6 +1,6 @@
 import { Room, Client } from "colyseus";
 
-import { NAME_MAX, MESSAGES_PER_SECOND, RECONNECT_SECONDS, ROOM_MAX_CLIENTS, PAINTS } from "../constants.js";
+import { NAME_MAX, MESSAGES_PER_SECOND, RECONNECT_SECONDS, ROOM_MAX_CLIENTS } from "../constants.js";
 import { drawnRoll, packFlight } from "../shared/flight.js";
 import { MISSILE, PATCH_MS, STEP } from "../shared/tuning.js";
 import { SkySim, type Pilot } from "../sim/world.js";
@@ -29,7 +29,6 @@ export class SkyRoom extends Room<{ state: SkyState }> {
   sim = new SkySim(process.env.BOT_FILL ? Number(process.env.BOT_FILL) : undefined);
   private owed = 0; // ms of simulation still to run
   private lives = new Map<string, number>(); // pilot id -> spawn count
-  private nextPaint = 0;
 
   messages = {
     input: (client: Client, msg: unknown) => {
@@ -93,7 +92,8 @@ export class SkyRoom extends Room<{ state: SkyState }> {
         o = new PilotState();
         o.name = p.name;
         o.bot = !!p.bot;
-        o.paint = this.nextPaint++ % PAINTS;
+        o.base = p.base;
+        o.paint = p.base; // jets wear the colour of their base
         state.pilots.set(p.id, o);
       }
       const s = p.s;
@@ -106,7 +106,8 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       o.speed = s.speed;
       o.flags =
         (p.alive ? FLAG.ALIVE : 0) | (p.firing ? FLAG.FIRING : 0) | (p.boosting ? FLAG.BOOSTING : 0) |
-        (p.protect > 0 ? FLAG.PROTECTED : 0) | (p.alive && p.input.throttle < 0 ? FLAG.BRAKING : 0);
+        (p.protect > 0 ? FLAG.PROTECTED : 0) | (p.alive && p.input.throttle < 0 ? FLAG.BRAKING : 0) |
+        (p.alive && p.s.ground ? FLAG.GROUND : 0);
       o.hp = Math.max(0, Math.ceil(p.hp));
       o.score = p.score;
       o.kills = p.kills;

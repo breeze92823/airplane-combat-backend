@@ -7,7 +7,7 @@ export const STEP = 1 / TICK_RATE // s
 export const PATCH_MS = 50 // server state is sent at 20 Hz
 
 // Bits of input.buttons.
-export const BTN = { FIRE: 1, MISSILE: 2, FLARE: 4 }
+export const BTN = { FIRE: 1, MISSILE: 2, FLARE: 4, LAUNCH: 8 }
 
 export const FLIGHT = {
   cruise: 120, // m/s
@@ -32,6 +32,24 @@ export const FLIGHT = {
   rollDash: 75, // m/s peak sidestep
   waterFloor: 5, // m: jets skim the sea, they never crash into it
   ceiling: 1000, // m
+}
+
+// flight state `ground`: in the air, waiting on the runway, or taking off (the jet steers itself).
+export const GROUND = { AIR: 0, PARKED: 1, ROLLING: 2 }
+export const LAUNCH = {
+  accel: 60, // m/s^2 along the runway
+  liftSpeed: 85, // m/s the nose comes up at
+  climb: rad(14), // pitch of the climb-out
+  ease: 0.09, // fraction of the way the nose moves to it each step
+  clear: 14, // m climbed before the player takes over
+}
+
+// Home bases (map.js places them). Their deck is a box on the water, long side along the runway.
+export const BASE = {
+  count: 5, // also the players per room (ROOM_MAX_CLIENTS in the server's constants.ts)
+  ring: 2050, // m from the centre: open sea, and the whole base stays inside the arena
+  deck: 14, // m, height of the deck above the sea
+  parkY: 16.9, // m, a jet standing on its wheels
 }
 
 export const GUN = {
@@ -63,7 +81,7 @@ export const MISSILE = {
 export const FLARE = { cooldown: 12, immune: 1.5 } // s
 
 export const HEALTH = { max: 100, regen: 8, regenDelay: 6 } // hp/s after s without damage
-export const PROTECT = { spawn: 3, comeback: 5 } // s of spawn protection
+export const PROTECT = { spawn: 3, comeback: 5 } // s of protection, counted from take-off
 export const RESPAWN = { delay: 3 } // s (the Bloxity death screen replaces this in Phase 2)
 export const JET_RADIUS = 4 // m, against terrain and rocks
 
@@ -76,7 +94,7 @@ export const INTERP_MS = 100
 export const REWIND_TICKS = 9
 export const EXTRAPOLATE_MS = 200
 
-export const ARENA = { warn: 1950, turnBack: 2200, release: 1900 } // m from the centre
+export const ARENA = { warn: 2450, turnBack: 2700, release: 2400 } // m from the centre
 
 export const SCORE = {
   takedown: 100,
@@ -94,4 +112,4 @@ export const SCORE = {
 export const STREAKS = [3, 5, 8, 12]
 export const CLOSE = { ground: 9, jet: 24, minSpeed: 100, cooldown: 5, survive: 0.6 }
 
-export const FILL_PILOTS = 10 // bots fill the room to this many
+export const FILL_PILOTS = 5 // bots fill the room to this many

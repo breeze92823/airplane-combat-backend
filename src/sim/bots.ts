@@ -1,4 +1,4 @@
-import { ARENA, BTN, GUN, MISSILE, STEP } from "../shared/tuning.js";
+import { ARENA, BTN, GROUND, GUN, MISSILE, STEP } from "../shared/tuning.js";
 import { angleTo } from "../shared/combat.js";
 import { clamp, forward, pitchOf, wrapAngle, yawOf } from "../shared/math.js";
 import type { Input, Pilot, SkySim, Vec } from "./world.js";
@@ -82,10 +82,16 @@ function chooseTarget(sim: SkySim, p: Pilot, b: Brain) {
 export function thinkBot(sim: SkySim, p: Pilot): Input {
   const b = p.bot;
   const s = p.s;
+  if (s.ground) {
+    // On its runway: take off after a second or two, not all in the same moment.
+    const go = s.ground === GROUND.PARKED && sim.random() < STEP / 1.5;
+    p.input = { seq: 0, aimYaw: s.yaw, aimPitch: 0, throttle: 0, roll: 0, buttons: go ? BTN.LAUNCH : 0, view: sim.tick };
+    return p.input;
+  }
   b.wobble += STEP;
   b.retarget -= STEP;
   let target = sim.pilots.get(b.target);
-  if (b.retarget <= 0 || !target?.alive) {
+  if (b.retarget <= 0 || !target?.alive || target.s.ground) {
     chooseTarget(sim, p, b);
     b.retarget = 4 + sim.random() * 5;
     target = sim.pilots.get(b.target);

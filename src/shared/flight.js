@@ -1,23 +1,24 @@
 // The arcade flight model: one deterministic step per input. The client predicts with it and the
 // server decides with it. test/flight-vectors.json (both repos) pins its results.
-import { ARENA, BTN, FLIGHT, GUN, STEP } from './tuning.js'
+import { ARENA, BASE, BTN, FLIGHT, GROUND, GUN, LAUNCH, STEP } from './tuning.js'
 import { clamp, forward, lerp, smooth, wrapAngle, yawOf } from './math.js'
 
 // Everything a step reads or writes, in wire order (packFlight / unpackFlight).
 export const FLIGHT_FIELDS = [
   'x', 'y', 'z', 'yaw', 'pitch', 'yawRate', 'pitchRate', 'roll', 'speed',
   'boost', 'boostLock', 'rollT', 'rollDir', 'rollWait',
-  'heat', 'hot', 'shotWait', 'auto',
+  'heat', 'hot', 'shotWait', 'auto', 'ground',
 ]
 
-export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0) {
+export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0, ground = GROUND.AIR) {
   return {
     x, y, z, yaw, pitch,
-    yawRate: 0, pitchRate: 0, roll: 0, speed: FLIGHT.cruise,
+    yawRate: 0, pitchRate: 0, roll: 0, speed: ground ? 0 : FLIGHT.cruise,
     boost: 1, boostLock: 0, // tank 0..1; 1 = ran dry, let go first
     rollT: 0, rollDir: 0, rollWait: 0, // barrel roll: s left, +1 = right, s until the next
     heat: 0, hot: 0, shotWait: 0, // guns
     auto: 0, // 1 = outside the arena, the autopilot is turning back
+    ground, // GROUND: standing on the runway, taking off or flying
   }
 }
 
@@ -45,7 +46,7 @@ export function cleanInput(m) {
     aimPitch: clamp(m.aimPitch, -FLIGHT.maxPitch, FLIGHT.maxPitch),
     throttle: Math.sign(m.throttle),
     roll: Math.sign(m.roll),
-    buttons: m.buttons & 7,
+    buttons: m.buttons & 15,
     view: finite(m.view) ? m.view : 0, // server tick the shooter was looking at
   }
 }
@@ -57,13 +58,32 @@ export function turnRate(speed) {
   return lerp(F.turnCruise, F.turnBoost, clamp((speed - F.cruise) / (F.boost - F.cruise), 0, 1))
 }
 
-export const isBoosting = (s, input) => !s.auto && input.throttle > 0 && !s.boostLock && s.boost > 0
+export const isBoosting = (s, input) => !s.ground && !s.auto && input.throttle > 0 && !s.boostLock && s.boost > 0
 
 const dir = { x: 0, y: 0, z: 0 }
+
+// On the runway: wait for LAUNCH, then roll, lift off and climb clear before handing over the stick.
+function stepGround(s, input) {
+  if (s.ground === GROUND.PARKED) {
+    if (!(input.buttons & BTN.LAUNCH)) return
+    s.ground = GROUND.ROLLING
+  }
+  s.speed = Math.min(FLIGHT.cruise, s.speed + LAUNCH.accel * STEP)
+  if (s.speed >= LAUNCH.liftSpeed) s.pitch += (LAUNCH.climb - s.pitch) * LAUNCH.ease
+  forward(s.yaw, s.pitch, dir)
+  s.x += dir.x * s.speed * STEP
+  s.y += dir.y * s.speed * STEP
+  s.z += dir.z * s.speed * STEP
+  if (s.y >= BASE.parkY + LAUNCH.clear) s.ground = GROUND.AIR
+}
 
 // Advances `s` by STEP seconds. Returns true when the guns fire a shot this step.
 export function stepFlight(s, input) {
   const F = FLIGHT
+  if (s.ground) {
+    stepGround(s, input)
+    return false
+  }
 
   // Outside the arena the autopilot takes the stick until the jet is back in.
   const range = Math.hypot(s.x, s.z)

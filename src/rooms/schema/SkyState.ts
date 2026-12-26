@@ -6,6 +6,7 @@ export const PilotState = schema(
   {
     name: t.string().default(""),
     bot: t.boolean().default(false),
+    base: t.uint8().default(0), // which home base is theirs (index in map.bases)
     paint: t.uint8().default(0), // colour index (client config.js PAINTS)
     x: t.float32().default(0),
     y: t.float32().default(0),
@@ -26,7 +27,7 @@ export const PilotState = schema(
 );
 export type PilotState = SchemaType<typeof PilotState>;
 
-export const FLAG = { ALIVE: 1, FIRING: 2, BOOSTING: 4, PROTECTED: 8, BRAKING: 16 };
+export const FLAG = { ALIVE: 1, FIRING: 2, BOOSTING: 4, PROTECTED: 8, BRAKING: 16, GROUND: 32 };
 
 export const MissileState = schema(
   {

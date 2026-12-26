@@ -17,19 +17,20 @@ describe("sky room", () => {
     return c;
   };
 
-  it("puts a player in the air at once, among bots, with a server-made id", async () => {
+  it("puts a player on their own base at once, among bots, with a server-made id", async () => {
     const room = await colyseus.createRoom<any>("sky", {});
     const c = quiet(await colyseus.connectTo(room, { name: " <b>Ace</b>\u0007 ", userId: "legion_victim", score: 999 }));
     const got: any[] = [];
     c.onMessage("me", (m: any) => got.push(m));
     const s: any = c.state;
-    for (let i = 0; i < 100 && !(s.pilots?.size === 10 && got.length > 4); i++) await sleep(50);
-    assert.strictEqual(s.pilots.size, 10);
+    for (let i = 0; i < 100 && !(s.pilots?.size === 5 && got.length > 4); i++) await sleep(50);
+    assert.strictEqual(s.pilots.size, 5);
+    assert.strictEqual(new Set([...s.pilots.values()].map((p: any) => p.base)).size, 5);
     const me = s.pilots.get(c.sessionId);
     assert.strictEqual(me.name, "bAce/b");
-    assert.deepStrictEqual([me.bot, me.score, me.flags & 1], [false, 0, 1]);
+    assert.deepStrictEqual([me.bot, me.score, me.flags & 33], [false, 0, 33]);
     assert.ok(![...s.pilots.keys()].includes("legion_victim"));
-    assert.strictEqual([...s.pilots.values()].filter((p: any) => p.bot).length, 9);
+    assert.strictEqual([...s.pilots.values()].filter((p: any) => p.bot).length, 4);
     assert.ok(got.length > 4 && got.at(-1).tick > got[0].tick);
   });
 
@@ -38,15 +39,23 @@ describe("sky room", () => {
     const c = quiet(await colyseus.connectTo(room, { name: "A" }));
     let me: any;
     c.onMessage("me", (m: any) => (me = m));
-    for (let seq = 0; seq < 20; seq++) {
-      c.send("input", { seq, aimYaw: 0, aimPitch: 0, throttle: 1, roll: 0, buttons: 0, view: 0 });
+    for (let seq = 0; seq < 120; seq++) {
+      c.send("input", { seq, aimYaw: 0, aimPitch: 0.2, throttle: 1, roll: 0, buttons: seq === 5 ? 8 : 0, view: 0 });
       c.send("input", { seq: "x" });
       await sleep(33);
     }
-    for (let i = 0; i < 100 && !(me?.ack >= 19); i++) await sleep(50);
-    assert.ok(me.ack >= 19, `ack ${me.ack}`);
+    for (let i = 0; i < 100 && !(me?.ack >= 119); i++) await sleep(50);
+    assert.ok(me.ack >= 119, `ack ${me.ack}`);
+    assert.strictEqual(me.s[18], 0, "launched");
     assert.ok(me.s[8] > 121, "boosting");
     assert.strictEqual((room as any).sim.pilots.get(c.sessionId).score, 0);
+  });
+
+  it("holds five players: the sixth gets another room", async () => {
+    const rooms: any[] = [];
+    for (let i = 0; i < 6; i++) rooms.push(quiet(await colyseus.sdk.joinOrCreate("sky", { name: `P${i}` })));
+    assert.strictEqual(new Set(rooms.slice(0, 5).map((r) => r.roomId)).size, 1);
+    assert.notStrictEqual(rooms[5].roomId, rooms[0].roomId);
   });
 
   it("cleans names", () => {

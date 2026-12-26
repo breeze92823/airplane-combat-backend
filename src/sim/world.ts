@@ -1,5 +1,5 @@
 import {
-  ASSIST, BTN, CLOSE, FILL_PILOTS, FLARE, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
+  ASSIST, BASE, BTN, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
   SCORE, STEP, STREAKS, TICK_RATE,
 } from "../shared/tuning.js";
 import { cleanInput, createFlight, isBoosting, stepFlight } from "../shared/flight.js";
@@ -21,6 +21,7 @@ export interface Pilot {
   name: string;
   bot: Brain | null;
   touch: boolean;
+  base: number; // index in map.bases
   s: Flight;
   hp: number;
   alive: boolean;
@@ -84,12 +85,17 @@ export class SkySim {
   readonly map = map;
   private nextId = 1;
 
-  constructor(private fill = FILL_PILOTS, readonly random: () => number = Math.random) {}
+  private fill: number;
+
+  constructor(fill = FILL_PILOTS, readonly random: () => number = Math.random) {
+    this.fill = Math.min(fill, BASE.count); // a bot needs a base too
+  }
 
   // --- Joining and leaving --------------------------------------------------------
   addPilot(id: string, name: string, opts: { bot?: boolean; touch?: boolean } = {}): Pilot {
+    if (!opts.bot && this.pilots.size >= BASE.count) this.dropBots(1); // its base goes to the player
     const p: Pilot = {
-      id, name, bot: opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
+      id, name, base: this.freeBase(), bot: opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
       s: createFlight(), hp: HEALTH.max, alive: false, respawnIn: 0, protect: 0,
       missiles: MISSILE.carried, reloads: [], flareIn: 0, immune: 0,
       lockId: "", lockT: 0, lockLost: 0,
@@ -100,7 +106,7 @@ export class SkySim {
       closeIn: 0, closePending: 0, gates: new Map(),
     };
     this.pilots.set(id, p);
-    this.spawn(p, !opts.bot); // a new human starts behind a bot: a target in the first seconds
+    this.spawn(p);
     if (!opts.bot) this.balanceBots();
     return p;
   }
@@ -119,6 +125,13 @@ export class SkySim {
     if (!p.bot) this.balanceBots();
   }
 
+  // The first base nobody owns. The room never holds more pilots than there are bases.
+  private freeBase() {
+    const taken = new Set([...this.pilots.values()].map((p) => p.base));
+    for (let i = 0; i < BASE.count; i++) if (!taken.has(i)) return i;
+    throw new Error("every base is taken");
+  }
+
   get humans() {
     let n = 0;
     for (const p of this.pilots.values()) if (!p.bot) n++;
@@ -129,15 +142,20 @@ export class SkySim {
   balanceBots() {
     const humans = this.humans;
     const want = humans ? Math.max(0, this.fill - humans) : 0;
-    const bots = [...this.pilots.values()].filter((p) => p.bot);
-    // The one nobody is fighting goes first.
-    bots.sort((a, b) => Number(a.alive) - Number(b.alive) || a.score - b.score);
-    while (bots.length > want) this.removePilot(bots.shift().id);
-    for (let n = bots.length; n < want; n++) {
+    const have = this.pilots.size - humans;
+    this.dropBots(have - want);
+    for (let n = have; n < want; n++) {
       const used = new Set([...this.pilots.values()].map((p) => p.name));
       const free = BOT_NAMES.filter((b) => !used.has(b));
       this.addPilot(`bot-${this.nextId++}`, free[Math.floor(this.random() * free.length)], { bot: true });
     }
+  }
+
+  // Sends n bots away. The one nobody is fighting goes first.
+  private dropBots(n: number) {
+    const bots = [...this.pilots.values()].filter((p) => p.bot);
+    bots.sort((a, b) => Number(a.alive) - Number(b.alive) || a.score - b.score);
+    for (const b of bots.slice(0, Math.max(0, n))) this.removePilot(b.id);
   }
 
   // --- Input --------------------------------------------------------------------------
@@ -202,9 +220,10 @@ export class SkySim {
     const from = { x: s.x, y: s.y, z: s.z };
     const shot = stepFlight(s, input);
     p.boosting = isBoosting(s, input);
-    p.firing = !!(input.buttons & BTN.FIRE) && !s.hot && !s.auto;
+    p.firing = !!(input.buttons & BTN.FIRE) && !s.hot && !s.auto && !s.ground;
     const pressed = input.buttons & ~p.buttons;
     p.buttons = input.buttons;
+    if (s.ground) return; // on the runway: no weapons, and nothing to crash into
     if (shot) {
       p.protect = 0;
       this.fireGuns(p, input);
@@ -224,10 +243,10 @@ export class SkySim {
   private recover(p: Pilot) {
     if (!p.alive) {
       p.respawnIn -= STEP;
-      if (p.respawnIn <= 0) this.spawn(p, false);
+      if (p.respawnIn <= 0) this.spawn(p);
       return;
     }
-    p.protect = Math.max(0, p.protect - STEP);
+    if (!p.s.ground) p.protect = Math.max(0, p.protect - STEP);
     p.flareIn = Math.max(0, p.flareIn - STEP);
     p.immune = Math.max(0, p.immune - STEP);
     p.closeIn = Math.max(0, p.closeIn - STEP);
@@ -242,37 +261,13 @@ export class SkySim {
   }
 
   // --- Spawning -----------------------------------------------------------------------
-  spawn(p: Pilot, nearBot: boolean) {
-    const others = [...this.pilots.values()].filter((o) => o !== p && o.alive);
-    const comeback = p.deathsInARow >= 2;
-    let at: Vec & { yaw: number };
-    const bots = others.filter((o) => o.bot && !o.s.auto && o.s.y > 90);
-    if ((nearBot || comeback) && bots.length) {
-      // Behind a bot, flying the same way.
-      const b = bots[Math.floor(this.random() * bots.length)].s;
-      const d = forward(b.yaw, 0, { x: 0, y: 0, z: 0 });
-      at = { x: b.x - d.x * 480, y: b.y + 60, z: b.z - d.z * 480, yaw: b.yaw };
-    }
-    if (!at || !this.clearSpawn(at)) {
-      // The ring slot furthest from everybody.
-      const ring = this.map.spawnRing;
-      let best = -1;
-      for (let i = 0; i < ring.slots; i++) {
-        const a = (i / ring.slots) * Math.PI * 2;
-        const c = { x: Math.cos(a) * ring.radius, y: ring.y + this.random() * 60, z: Math.sin(a) * ring.radius };
-        let near = 1e9;
-        for (const o of others) near = Math.min(near, Math.hypot(o.s.x - c.x, o.s.z - c.z));
-        near = Math.min(near, 1200) + this.random() * 500;
-        if (near > best) {
-          best = near;
-          at = { ...c, yaw: wrapAngle(yawOf(-c.x, -c.z) + (this.random() - 0.5) * 0.8) };
-        }
-      }
-    }
-    p.s = createFlight(at.x, at.y, at.z, at.yaw, 0);
+  // Parked on the pilot's own runway. Nobody can hurt or lock them until some time after take-off.
+  spawn(p: Pilot) {
+    const at = this.map.bases[p.base].park;
+    p.s = createFlight(at.x, at.y, at.z, at.yaw, 0, GROUND.PARKED);
     p.hp = HEALTH.max;
     p.alive = true;
-    p.protect = comeback ? PROTECT.comeback : PROTECT.spawn;
+    p.protect = p.deathsInARow >= 2 ? PROTECT.comeback : PROTECT.spawn;
     p.missiles = MISSILE.carried;
     p.reloads = [];
     p.flareIn = 0;
@@ -285,13 +280,6 @@ export class SkySim {
     p.closePending = 0;
     this.dropLock(p);
     this.events.push({ type: "spawn", to: p.id, data: { yaw: at.yaw } });
-  }
-
-  private clearSpawn(at: Vec & { yaw: number }) {
-    if (Math.hypot(at.x, at.z) > 1850) return false;
-    const d = forward(at.yaw, 0, { x: 0, y: 0, z: 0 });
-    for (let k = 0; k <= 500; k += 50) if (this.map.hits(at.x + d.x * k, at.y, at.z + d.z * k, 30)) return false;
-    return true;
   }
 
   // --- History ---------------------------------------------------------------------------
@@ -373,7 +361,7 @@ export class SkySim {
   }
 
   private updateLock(p: Pilot) {
-    if (p.missiles < 1 || p.s.auto) return this.dropLock(p);
+    if (p.missiles < 1 || p.s.auto || p.s.ground) return this.dropLock(p);
     const dir = gunDirection(p.s, p.input.aimYaw, p.input.aimPitch, { x: 0, y: 0, z: 0 });
     if (p.lockId) {
       const o = this.pilots.get(p.lockId);
