@@ -120,6 +120,18 @@ export const SCORE = {
   stunt: 25,
   creditWindow: 5, // s a crash still counts for the last attacker
 }
+// Money, earned by fighting only. Separate from the score, which also counts style.
+export const CASH = {
+  takedown: 100,
+  botTakedown: 60,
+  wingTakedown: 30, // somebody's duplicate
+  assist: 50,
+  wingShare: 0.5, // of the pay when your own duplicate gets the takedown
+  // The 1st, 2nd, 3rd... time the same person pays you within `repeatWindow`, then nothing: friends
+  // cannot farm each other. Bots always pay in full.
+  repeat: [1, 0.5, 0.25],
+  repeatWindow: 300, // s
+}
 export const STREAKS = [3, 5, 8, 12]
 export const CLOSE = { ground: 9, jet: 24, minSpeed: 100, cooldown: 5, survive: 0.6 }
 

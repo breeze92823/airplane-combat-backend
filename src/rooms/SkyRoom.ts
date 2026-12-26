@@ -18,7 +18,7 @@ export function cleanName(raw: unknown): string {
  *
  * Client -> server: `input` { seq, aimYaw, aimPitch, throttle, roll, buttons, view }.
  * Server -> client: `me` (private, every patch: see sendMe), and the sim's events, private or to all:
- * spawn, hit, hurt, bonus | down, flare, boom.
+ * spawn, hit, hurt, bonus, cash | down, flare, boom.
  */
 export class SkyRoom extends Room<{ state: SkyState }> {
   state = new SkyState();
@@ -156,6 +156,7 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       lockT: p.lockT / MISSILE.lockTime,
       warn,
       nemesis: p.nemesis,
+      cash: p.cash,
       // Seconds until each duplicate is back, 0 = here.
       wings: [...this.sim.pilots.values()].filter((o) => o.leader === p.id).map((o) => (o.alive ? 0 : o.respawnIn)),
     });

@@ -13,13 +13,13 @@ describe("sky room", () => {
   beforeEach(async () => await colyseus.cleanup());
 
   const quiet = (c: any) => {
-    for (const t of ["me", "spawn", "hit", "hurt", "bonus", "down", "flare", "boom"]) c.onMessage(t, () => {});
+    for (const t of ["me", "spawn", "hit", "hurt", "bonus", "cash", "down", "flare", "boom"]) c.onMessage(t, () => {});
     return c;
   };
 
   it("puts a player on their own base at once, among bots, with a server-made id", async () => {
     const room = await colyseus.createRoom<any>("sky", {});
-    const c = quiet(await colyseus.connectTo(room, { name: " <b>Ace</b>\u0007 ", userId: "legion_victim", score: 999 }));
+    const c = quiet(await colyseus.connectTo(room, { name: " <b>Ace</b>\u0007 ", userId: "legion_victim", score: 999, cash: 999 }));
     const got: any[] = [];
     c.onMessage("me", (m: any) => got.push(m));
     const s: any = c.state;
@@ -31,6 +31,7 @@ describe("sky room", () => {
     const me = s.pilots.get(c.sessionId);
     assert.strictEqual(me.name, "bAce/b");
     assert.deepStrictEqual([me.bot, me.score, me.flags & 33], [false, 0, 33]);
+    assert.strictEqual(got.at(-1).cash, 0);
     assert.ok(![...s.pilots.keys()].includes("legion_victim"));
     assert.strictEqual([...s.pilots.values()].filter((p: any) => p.bot).length, 4);
     assert.ok(got.length > 4 && got.at(-1).tick > got[0].tick);

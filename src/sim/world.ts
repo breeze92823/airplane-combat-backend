@@ -1,5 +1,5 @@
 import {
-  AA, ASSIST, BASE, BTN, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
+  AA, ASSIST, BASE, BTN, CASH, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
   SCORE, STEP, STREAKS, TICK_RATE, WING,
 } from "../shared/tuning.js";
 import { cleanInput, createFlight, isBoosting, stepFlight } from "../shared/flight.js";
@@ -38,6 +38,8 @@ export interface Pilot {
   lockT: number; // s of lock so far
   lockLost: number; // s the target has been out of the cone
   score: number;
+  cash: number;
+  paidBy: Map<string, number[]>; // person -> ticks they paid out at (CASH.repeat)
   kills: number;
   deaths: number;
   streak: number;
@@ -106,7 +108,7 @@ export class SkySim {
       s: createFlight(), hp: 0, maxHp: leader ? WING.health : HEALTH.max, alive: false, respawnIn: 0, protect: 0,
       missiles: MISSILE.carried, reloads: [], flareIn: 0, immune: 0,
       lockId: "", lockT: 0, lockLost: 0,
-      score: 0, kills: 0, deaths: 0, streak: 0, deathsInARow: 0,
+      score: 0, cash: 0, paidBy: new Map(), kills: 0, deaths: 0, streak: 0, deathsInARow: 0,
       lastHurtAt: -1e9, lastHurtBy: "", lastAttackAt: -1e9, lastHitId: "", lastHitAt: -1e9, nemesis: "", damage: new Map(), boosting: false, firing: false,
       queue: [], tokens: 0, starved: 0, ack: -1, input: idleInput(), buttons: 0,
       hist: new Float64Array(HIST * HIST_STRIDE), histFrom: 0,
@@ -131,6 +133,8 @@ export class SkySim {
       if (o.nemesis === id) o.nemesis = "";
       if (o.lastHurtBy === id) o.lastHurtBy = "";
       o.damage.delete(id);
+      o.paidBy.delete(id);
+      o.paidBy.delete(`${id}/`);
     }
     if (!p.bot) this.balanceBots();
   }
@@ -535,6 +539,26 @@ export class SkySim {
     if (v.hp <= 0) this.takeDown(v, by, weapon);
   }
 
+  // Money for bringing v down, or for helping.
+  private pay(to: Pilot, v: Pilot, kind: "takedown" | "assist", byWing = false) {
+    const owner = this.boss(v);
+    let amount: number = kind === "assist" ? CASH.assist : v.leader ? CASH.wingTakedown : v.bot ? CASH.botTakedown : CASH.takedown;
+    if (byWing) amount *= CASH.wingShare;
+    let repeat = 0;
+    if (owner && !owner.bot) {
+      // A person's two duplicates count together, apart from the person.
+      const key = v.leader ? `${owner.id}/` : owner.id;
+      const times = (to.paidBy.get(key) ?? []).filter((t) => (this.tick - t) * STEP < CASH.repeatWindow);
+      repeat = times.length;
+      amount *= CASH.repeat[repeat] ?? 0;
+      if (amount > 0) times.push(this.tick); // unpaid ones do not keep the wait going
+      to.paidBy.set(key, times);
+    }
+    amount = Math.round(amount);
+    to.cash += amount;
+    if (!to.bot) this.events.push({ type: "cash", to: to.id, data: { amount, kind, repeat } });
+  }
+
   // baseOf: whose base guns did it.
   takeDown(v: Pilot, by: Pilot | undefined, weapon: Weapon, baseOf = "") {
     if (!v.alive) return;
@@ -584,11 +608,13 @@ export class SkySim {
       if (STREAKS.includes(by.streak)) streak = by.streak;
       v.nemesis = by.id;
     }
+    if (by) this.pay(by, v, "takedown", byWing);
     const assists: string[] = [];
     for (const [id, d] of v.damage) {
       const o = this.pilots.get(id);
       if (wing || !o || o.leader || o === by || d.amount < SCORE.assistDamage || (this.tick - d.at) * STEP > SCORE.assistWindow) continue;
       o.score += SCORE.assist;
+      this.pay(o, v, "assist");
       assists.push(id);
     }
     v.damage.clear();

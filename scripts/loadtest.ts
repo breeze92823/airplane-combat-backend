@@ -15,7 +15,7 @@ if (process.argv[2] === "clients") {
   const rooms: any[] = [];
   for (let i = 0; i < PLAYERS; i++) {
     const room: any = await new Client(`ws://localhost:${PORT}`).joinOrCreate("sky", { name: `Load ${i}` });
-    for (const t of ["me", "spawn", "hit", "hurt", "bonus", "down", "flare", "boom"]) room.onMessage(t, () => {});
+    for (const t of ["me", "spawn", "hit", "hurt", "bonus", "cash", "down", "flare", "boom"]) room.onMessage(t, () => {});
     const ws = room.connection.transport.ws;
     const onmessage = ws.onmessage;
     ws.onmessage = (e: any) => { down += e.data.byteLength ?? e.data.length; patches++; onmessage(e); };

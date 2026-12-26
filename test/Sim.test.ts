@@ -1,6 +1,6 @@
 import assert from "assert";
 
-import { AA, ARENA, BASE, BTN, GROUND, GUN, HEALTH, MAX_CHASERS, MISSILE, PROTECT, SCORE, TICK_RATE, WING } from "../src/shared/tuning.js";
+import { AA, ARENA, BASE, BTN, CASH, GROUND, GUN, HEALTH, MAX_CHASERS, MISSILE, PROTECT, SCORE, TICK_RATE, WING } from "../src/shared/tuning.js";
 import { createFlight } from "../src/shared/flight.js";
 import { mulberry32 } from "../src/shared/math.js";
 import { SkySim, type Pilot } from "../src/sim/world.js";
@@ -439,6 +439,88 @@ describe("home bases", () => {
     send(sim, p);
     sim.step();
     assert.ok(!p.alive);
+  });
+});
+
+describe("money", () => {
+  // Brings v down in one go, wherever it is.
+  function down(sim: SkySim, v: Pilot, by: Pilot) {
+    v.alive = true;
+    v.hp = v.maxHp;
+    v.damage.clear();
+    place(sim, v, 0, 700, 600, 0);
+    sim.hurt(v, by, v.maxHp, "guns");
+    assert.ok(!v.alive);
+  }
+  function setup(wings = 2) {
+    const sim = new SkySim(0, mulberry32(3), wings);
+    const a = sim.addPilot("a", "A");
+    const b = sim.addPilot("b", "B");
+    const bot = sim.addPilot("x", "X", { bot: true });
+    return { sim, a, b, bot };
+  }
+
+  it("pays for players, bots, duplicates and assists", () => {
+    const { sim, a, b, bot } = setup();
+    down(sim, b, a);
+    assert.strictEqual(a.cash, 100);
+    down(sim, bot, a);
+    assert.strictEqual(a.cash, 160);
+    down(sim, sim.pilots.get("x/0"), a);
+    assert.strictEqual(a.cash, 190);
+    assert.deepStrictEqual(ofType(sim, "cash").map((e) => [e.to, e.data.amount]), [["a", 100], ["a", 60], ["a", 30]]);
+    // An assist, and the full pay for the one who finished it.
+    bot.alive = true;
+    bot.hp = 100;
+    bot.damage.clear();
+    place(sim, bot, 0, 700, 600, 0);
+    sim.hurt(bot, a, 40, "guns");
+    sim.hurt(bot, b, 60, "guns");
+    assert.deepStrictEqual([a.cash, b.cash], [190 + CASH.assist, CASH.botTakedown]);
+  });
+
+  it("pays half for what your duplicates bring down", () => {
+    const { sim, a, b, bot } = setup();
+    const w = sim.pilots.get("a/0");
+    down(sim, b, w);
+    down(sim, bot, w);
+    down(sim, sim.pilots.get("x/1"), w);
+    assert.deepStrictEqual([a.cash, w.cash], [50 + 30 + 15, 0]);
+  });
+
+  it("pays less and less for the same person, bots in full, and recovers after five minutes", () => {
+    const { sim, a, b, bot } = setup();
+    const got = (v: Pilot) => { const was = a.cash; down(sim, v, a); return a.cash - was; };
+    assert.deepStrictEqual([1, 2, 3, 4, 5].map(() => got(b)), [100, 50, 25, 0, 0]);
+    // Their duplicates have a count of their own, shared by the two.
+    assert.deepStrictEqual(["b/0", "b/1", "b/0", "b/1"].map((id) => got(sim.pilots.get(id))), [30, 15, 8, 0]);
+    assert.deepStrictEqual([1, 2, 3, 4, 5].map(() => got(bot)), [60, 60, 60, 60, 60]);
+    sim.tick += seconds(CASH.repeatWindow) - 1;
+    assert.strictEqual(got(b), 0);
+    sim.tick += 2;
+    assert.strictEqual(got(b), 100);
+  });
+
+  it("pays nobody for crashes, and a base owner nothing for their guns", () => {
+    const { sim, a, b } = setup(0);
+    place(sim, b, 0, 60, 0, 0); // inside the volcano
+    send(sim, b);
+    sim.step();
+    assert.ok(!b.alive);
+    const base = sim.map.bases[a.base];
+    b.alive = true;
+    for (let t = 0; t < seconds(3) && b.alive; t++) { place(sim, b, base.x + 300, 60, base.z, 0); sim.step(); }
+    assert.ok(!b.alive);
+    assert.deepStrictEqual([a.cash, b.cash, ofType(sim, "cash").length], [0, 0, 0]);
+  });
+
+  it("style points are not money, and dying costs nothing", () => {
+    const { sim, a, b } = setup(0);
+    a.nemesis = "b"; // payback: more score, the same money
+    down(sim, b, a);
+    assert.deepStrictEqual([a.score, a.cash], [SCORE.takedown + SCORE.payback, 100]);
+    down(sim, a, b);
+    assert.strictEqual(a.cash, 100);
   });
 });
 
