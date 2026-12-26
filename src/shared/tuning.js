@@ -108,6 +108,8 @@ export const ARENA = { warn: 2450, turnBack: 2700, release: 2400 } // m from the
 export const SCORE = {
   takedown: 100,
   botTakedown: 60,
+  wingTakedown: 30, // somebody's duplicate
+  wingShare: 0.5, // of the points when your own duplicate gets the takedown
   assist: 50,
   assistDamage: 25, // damage needed for an assist...
   assistWindow: 10, // ...within this many s
@@ -120,5 +122,16 @@ export const SCORE = {
 }
 export const STREAKS = [3, 5, 8, 12]
 export const CLOSE = { ground: 9, jet: 24, minSpeed: 100, cooldown: 5, survive: 0.6 }
+
+// The two duplicates of every player: guns only, flown by the server.
+export const WING = {
+  count: 2,
+  health: 60,
+  spread: 2.8, // times the normal gun spread
+  respawn: 20, // s
+  leash: 1300, // m from the leader: further out they let their target go
+  assist: 6, // s they remember who hit their leader, or whom the leader hit
+}
+export const MAX_CHASERS = 3 // server-flown jets hunting one player at a time
 
 export const FILL_PILOTS = 5 // bots fill the room to this many

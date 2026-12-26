@@ -91,7 +91,8 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       if (!o) {
         o = new PilotState();
         o.name = p.name;
-        o.bot = !!p.bot;
+        o.bot = !!p.bot && !p.leader;
+        o.leader = p.leader;
         o.base = p.base;
         o.paint = p.base; // jets wear the colour of their base
         state.pilots.set(p.id, o);
@@ -155,6 +156,8 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       lockT: p.lockT / MISSILE.lockTime,
       warn,
       nemesis: p.nemesis,
+      // Seconds until each duplicate is back, 0 = here.
+      wings: [...this.sim.pilots.values()].filter((o) => o.leader === p.id).map((o) => (o.alive ? 0 : o.respawnIn)),
     });
   }
 }

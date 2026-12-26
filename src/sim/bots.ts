@@ -1,5 +1,5 @@
-import { ARENA, BTN, GROUND, GUN, MISSILE, STEP } from "../shared/tuning.js";
-import { angleTo } from "../shared/combat.js";
+import { AA, ARENA, BASE, BTN, GROUND, GUN, MAX_CHASERS, MISSILE, STEP, WING } from "../shared/tuning.js";
+import { angleTo, gunDirection } from "../shared/combat.js";
 import { clamp, forward, pitchOf, wrapAngle, yawOf } from "../shared/math.js";
 import type { Input, Pilot, SkySim, Vec } from "./world.js";
 
@@ -31,6 +31,11 @@ export function createBrain(random: () => number): Brain {
   };
 }
 
+// A duplicate: a steady but poor shot.
+export function createWingBrain(random: () => number): Brain {
+  return { ...createBrain(random), skill: 0.3, spread: WING.spread };
+}
+
 const d: Vec = { x: 0, y: 0, z: 0 };
 const probe: Vec = { x: 0, y: 0, z: 0 };
 
@@ -57,22 +62,96 @@ function avoid(sim: SkySim, p: Pilot, aim: { yaw: number; pitch: number }): bool
 // Flies a jet whose player is away: gentle circles, clear of land.
 export function safeInput(sim: SkySim, p: Pilot): Partial<Input> {
   const aim = { yaw: p.s.yaw + 0.25, pitch: clamp((260 - p.s.y) / 400, -0.3, 0.3) };
-  aim.yaw = sim.map.steerClear(p.s.x, p.s.z, aim.yaw, p.base);
+  aim.yaw = sim.map.steerClear(p.s.x, p.s.z, aim.yaw, p.s.yaw, p.base);
   avoid(sim, p, aim);
   return { aimYaw: wrapAngle(aim.yaw), aimPitch: aim.pitch, throttle: 0 };
 }
 
+// May p go after o at all?
+const fair = (sim: SkySim, p: Pilot, o: Pilot) => o.alive && o.protect <= 0 && !sim.allies(p, o) && !sim.safe(o);
+
+// How many other server-flown jets are after each pilot.
+function countChasers(sim: SkySim, p: Pilot) {
+  const n = new Map<string, number>();
+  for (const o of sim.pilots.values()) if (o.bot && o !== p && o.alive && o.bot.target) n.set(o.bot.target, (n.get(o.bot.target) ?? 0) + 1);
+  return n;
+}
+
+// A duplicate goes for what its leader is fighting, then for whoever shoots at the leader or itself.
+function chooseWingTarget(sim: SkySim, p: Pilot, lead: Pilot): string {
+  if (!lead.alive || lead.s.ground) return "";
+  const recent = (tick: number) => (sim.tick - tick) * STEP < WING.assist;
+  const chasers = countChasers(sim, p);
+  const ok = (id: string) => {
+    const o = sim.pilots.get(id);
+    if (!o || !fair(sim, p, o) || Math.hypot(o.s.x - lead.s.x, o.s.y - lead.s.y, o.s.z - lead.s.z) > WING.leash) return false;
+    return !!o.bot || (chasers.get(id) ?? 0) < MAX_CHASERS;
+  };
+  if (lead.bot && ok(lead.bot.target)) return lead.bot.target;
+  if (ok(lead.lockId)) return lead.lockId;
+  if (recent(lead.lastHitAt) && ok(lead.lastHitId)) return lead.lastHitId;
+  // Whoever the leader points at.
+  const dir = gunDirection(lead.s, lead.input.aimYaw, lead.input.aimPitch, { x: 0, y: 0, z: 0 });
+  let best: number = MISSILE.lockCone;
+  let aimed = "";
+  for (const o of sim.pilots.values()) {
+    if (sim.allies(o, p) || !o.alive || Math.hypot(o.s.x - lead.s.x, o.s.y - lead.s.y, o.s.z - lead.s.z) > MISSILE.lockRange) continue;
+    const a = angleTo(lead.s, dir, o.s);
+    if (a < best && ok(o.id)) {
+      best = a;
+      aimed = o.id;
+    }
+  }
+  if (aimed) return aimed;
+  if (recent(lead.lastAttackAt) && ok(lead.lastHurtBy)) return lead.lastHurtBy;
+  if (recent(p.lastAttackAt) && ok(p.lastHurtBy)) return p.lastHurtBy;
+  return "";
+}
+
+// Nothing to shoot: beside the leader, or circling home while the leader is not flying.
+function formUp(sim: SkySim, p: Pilot, lead: Pilot, aim: { yaw: number; pitch: number }): number {
+  const s = p.s;
+  const l = lead.s;
+  const side = p.slot ? 1 : -1;
+  if (!lead.alive || l.ground) {
+    const base = sim.map.bases[p.base];
+    const a = Math.atan2(s.z - base.z, s.x - base.x) + 0.6 * side;
+    const r = AA.range * 0.6;
+    const x = base.x + Math.cos(a) * r - s.x;
+    const z = base.z + Math.sin(a) * r - s.z;
+    aim.yaw = yawOf(x, z);
+    aim.pitch = clamp((BASE.deck + 130 + p.slot * 40 - s.y) / 250, -0.4, 0.4);
+    return Math.hypot(x, z) > 700 ? 1 : -1;
+  }
+  forward(l.yaw, l.pitch, d);
+  // Its place: to the side and a little ahead, where the leader's player sees it.
+  const x = l.x + d.x * 22 + Math.cos(l.yaw) * 34 * side - s.x;
+  const y = l.y + d.y * 22 + 3 - s.y;
+  const z = l.z + d.z * 22 - Math.sin(l.yaw) * 34 * side - s.z;
+  const dist = Math.hypot(x, y, z);
+  // Aim ahead of the place, so it settles in instead of weaving.
+  const ahead = dist > 500 ? (dist / 200) * l.speed * 0.5 : 130;
+  const gx = x + d.x * ahead, gy = y + d.y * ahead, gz = z + d.z * ahead;
+  aim.yaw = yawOf(gx, gz);
+  aim.pitch = clamp(pitchOf(gx, gy, gz), -0.9, 0.9);
+  // Facing the wrong way: turn first, tightly.
+  if (Math.abs(wrapAngle(aim.yaw - s.yaw)) > 0.8) return -1;
+  // Along the leader's way: behind = boost, in front = brake.
+  const along = x * d.x + y * d.y + z * d.z + (l.speed - s.speed) * 0.7;
+  return along > 18 ? 1 : along < -12 ? -1 : 0;
+}
+
 function chooseTarget(sim: SkySim, p: Pilot, b: Brain) {
-  // Nearest first, but no more than two bots per human, and some randomness so they spread out.
-  const chasers = new Map<string, number>();
-  for (const o of sim.pilots.values()) if (o.bot && o !== p && o.alive) chasers.set(o.bot.target, (chasers.get(o.bot.target) ?? 0) + 1);
+  // Nearest first, players before duplicates, never too many on one human, and some randomness so
+  // they spread out.
+  const chasers = countChasers(sim, p);
   let best = Infinity;
   b.target = "";
   for (const o of sim.pilots.values()) {
-    if (o === p || !o.alive || o.protect > 0 || sim.safe(o)) continue;
+    if (!fair(sim, p, o)) continue;
     const n = chasers.get(o.id) ?? 0;
-    if (!o.bot && n >= 2) continue;
-    const cost = Math.hypot(o.s.x - p.s.x, o.s.y - p.s.y, o.s.z - p.s.z) * (0.6 + sim.random() * 0.8) * (1 + n * 0.5);
+    if (!o.bot && n >= MAX_CHASERS) continue;
+    const cost = Math.hypot(o.s.x - p.s.x, o.s.y - p.s.y, o.s.z - p.s.z) * (0.6 + sim.random() * 0.8) * (1 + n * 0.5) * (o.leader ? 1.7 : 1);
     if (cost < best) {
       best = cost;
       b.target = o.id;
@@ -84,15 +163,26 @@ export function thinkBot(sim: SkySim, p: Pilot): Input {
   const b = p.bot;
   const s = p.s;
   if (s.ground) {
-    // On its runway: take off after a second or two, not all in the same moment.
-    const go = s.ground === GROUND.PARKED && sim.random() < STEP / 1.5;
+    // On its runway: take off after a second or two, not all in the same moment. A duplicate follows
+    // its leader up.
+    const lead = sim.pilots.get(p.leader);
+    const ready = !p.leader || (!!lead?.alive && lead.s.ground !== GROUND.PARKED);
+    const go = ready && s.ground === GROUND.PARKED && sim.random() < STEP / (p.leader ? 0.5 : 1.5);
     p.input = { seq: 0, aimYaw: s.yaw, aimPitch: 0, throttle: 0, roll: 0, buttons: go ? BTN.LAUNCH : 0, view: sim.tick };
     return p.input;
   }
   b.wobble += STEP;
   b.retarget -= STEP;
   let target = sim.pilots.get(b.target);
-  if (b.retarget <= 0 || !target?.alive || sim.safe(target)) {
+  const lead = sim.pilots.get(p.leader);
+  if (lead) {
+    if (b.retarget <= 0 || !target || !fair(sim, p, target)) {
+      b.target = chooseWingTarget(sim, p, lead);
+      b.retarget = 0.4;
+      target = sim.pilots.get(b.target);
+    }
+    if (!target) b.breakaway = 0;
+  } else if (b.retarget <= 0 || !target?.alive || sim.safe(target)) {
     chooseTarget(sim, p, b);
     b.retarget = 4 + sim.random() * 5;
     target = sim.pilots.get(b.target);
@@ -114,7 +204,8 @@ export function thinkBot(sim: SkySim, p: Pilot): Input {
     aim.yaw = b.away.yaw;
     aim.pitch = b.away.pitch;
     throttle = 1;
-  } else {
+  } else if (lead && !target) throttle = formUp(sim, p, lead, aim);
+  else {
     const miss = (1.2 - b.skill) * 0.05;
     aim.yaw = yawOf(x, z) + Math.sin(b.wobble * 1.7) * miss;
     aim.pitch = clamp(pitchOf(x, y, z), -0.9, 0.9) + Math.sin(b.wobble * 2.3 + 1) * miss;
@@ -146,7 +237,7 @@ export function thinkBot(sim: SkySim, p: Pilot): Input {
 
   aim.pitch = Math.max(aim.pitch, clamp((45 - s.y) / 60, -1, 0.5)); // stay off the water
   if (Math.hypot(s.x, s.z) > ARENA.warn - 100) aim.yaw = yawOf(-s.x, -s.z);
-  aim.yaw = sim.map.steerClear(s.x, s.z, aim.yaw, p.base);
+  aim.yaw = sim.map.steerClear(s.x, s.z, aim.yaw, s.yaw, p.base);
   const busy = avoid(sim, p, aim);
 
   if (target?.alive && !busy) {

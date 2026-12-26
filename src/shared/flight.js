@@ -90,7 +90,7 @@ export function stepFlight(s, input) {
   const range = Math.hypot(s.x, s.z)
   if (range > ARENA.turnBack) s.auto = 1
   else if (range < ARENA.release) s.auto = 0
-  const aimYaw = s.auto ? CORAL_ISLES.steerClear(s.x, s.z, yawOf(-s.x, -s.z)) : input.aimYaw
+  const aimYaw = s.auto ? CORAL_ISLES.steerClear(s.x, s.z, yawOf(-s.x, -s.z), s.yaw) : input.aimYaw
   const aimPitch = s.auto ? 0.04 : clamp(input.aimPitch, -F.maxPitch, F.maxPitch)
 
   // Throttle and boost tank.

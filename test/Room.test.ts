@@ -23,8 +23,10 @@ describe("sky room", () => {
     const got: any[] = [];
     c.onMessage("me", (m: any) => got.push(m));
     const s: any = c.state;
-    for (let i = 0; i < 100 && !(s.pilots?.size === 5 && got.length > 4); i++) await sleep(50);
-    assert.strictEqual(s.pilots.size, 5);
+    for (let i = 0; i < 100 && !(s.pilots?.size === 15 && got.length > 4); i++) await sleep(50);
+    assert.strictEqual(s.pilots.size, 15, "five players with two duplicates each");
+    assert.strictEqual([...s.pilots.values()].filter((p: any) => p.leader === c.sessionId && p.name === "bAce/b").length, 2);
+    assert.deepStrictEqual(got.at(-1).wings, [0, 0]);
     assert.strictEqual(new Set([...s.pilots.values()].map((p: any) => p.base)).size, 5);
     const me = s.pilots.get(c.sessionId);
     assert.strictEqual(me.name, "bAce/b");

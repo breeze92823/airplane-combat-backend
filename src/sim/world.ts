@@ -1,12 +1,12 @@
 import {
   AA, ASSIST, BASE, BTN, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
-  SCORE, STEP, STREAKS, TICK_RATE,
+  SCORE, STEP, STREAKS, TICK_RATE, WING,
 } from "../shared/tuning.js";
 import { cleanInput, createFlight, isBoosting, stepFlight } from "../shared/flight.js";
 import { angleTo, gunDirection, pickAssist } from "../shared/combat.js";
 import { baseDistance, CORAL_ISLES, crossesGate } from "../shared/map.js";
 import { clamp, forward, lerp, pitchOf, wrapAngle, yawOf } from "../shared/math.js";
-import { createBrain, safeInput, thinkBot, BOT_NAMES, type Brain } from "./bots.js";
+import { createBrain, createWingBrain, safeInput, thinkBot, BOT_NAMES, type Brain } from "./bots.js";
 
 // The whole fight, with no networking: SkyRoom.ts feeds it inputs and copies it into the room
 // state. Everything that matters (damage, takedowns, score) is decided here.
@@ -20,8 +20,11 @@ export interface Pilot {
   id: string;
   name: string;
   bot: Brain | null;
+  leader: string; // a duplicate: whose. Empty for players and bots
+  slot: number; // a duplicate: 0 or 1
+  maxHp: number;
   touch: boolean;
-  base: number; // index in map.bases
+  base: number; // index in map.bases. Also the team: a pilot and their duplicates share it
   s: Flight;
   hp: number;
   alive: boolean;
@@ -41,6 +44,8 @@ export interface Pilot {
   deathsInARow: number;
   lastHurtAt: number; // tick
   lastHurtBy: string;
+  lastHitId: string; // whom this pilot hit last, and when: their duplicates join in
+  lastHitAt: number;
   lastAttackAt: number; // tick lastHurtBy did it (base guns do not count)
   nemesis: string; // who took this pilot down last
   damage: Map<string, { amount: number; at: number }>;
@@ -88,26 +93,29 @@ export class SkySim {
 
   private fill: number;
 
-  constructor(fill = FILL_PILOTS, readonly random: () => number = Math.random) {
+  constructor(fill = FILL_PILOTS, readonly random: () => number = Math.random, private wings: number = WING.count) {
     this.fill = Math.min(fill, BASE.count); // a bot needs a base too
   }
 
   // --- Joining and leaving --------------------------------------------------------
-  addPilot(id: string, name: string, opts: { bot?: boolean; touch?: boolean } = {}): Pilot {
-    if (!opts.bot && this.pilots.size >= BASE.count) this.dropBots(1); // its base goes to the player
+  addPilot(id: string, name: string, opts: { bot?: boolean; touch?: boolean; leader?: Pilot; slot?: number } = {}): Pilot {
+    const { leader } = opts;
+    if (!opts.bot && !leader && this.players.length >= BASE.count) this.dropBots(1); // its base goes to the player
     const p: Pilot = {
-      id, name, base: this.freeBase(), bot: opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
-      s: createFlight(), hp: HEALTH.max, alive: false, respawnIn: 0, protect: 0,
+      id, name, base: leader ? leader.base : this.freeBase(), leader: leader?.id ?? "", slot: opts.slot ?? 0, bot: leader ? createWingBrain(this.random) : opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
+      s: createFlight(), hp: 0, maxHp: leader ? WING.health : HEALTH.max, alive: false, respawnIn: 0, protect: 0,
       missiles: MISSILE.carried, reloads: [], flareIn: 0, immune: 0,
       lockId: "", lockT: 0, lockLost: 0,
       score: 0, kills: 0, deaths: 0, streak: 0, deathsInARow: 0,
-      lastHurtAt: -1e9, lastHurtBy: "", lastAttackAt: -1e9, nemesis: "", damage: new Map(), boosting: false, firing: false,
+      lastHurtAt: -1e9, lastHurtBy: "", lastAttackAt: -1e9, lastHitId: "", lastHitAt: -1e9, nemesis: "", damage: new Map(), boosting: false, firing: false,
       queue: [], tokens: 0, starved: 0, ack: -1, input: idleInput(), buttons: 0,
       hist: new Float64Array(HIST * HIST_STRIDE), histFrom: 0,
       closeIn: 0, closePending: 0, gates: new Map(),
     };
     this.pilots.set(id, p);
     this.spawn(p);
+    if (leader) return p;
+    for (let slot = 0; slot < this.wings; slot++) this.addPilot(`${id}/${slot}`, name, { leader: p, slot });
     if (!opts.bot) this.balanceBots();
     return p;
   }
@@ -115,6 +123,7 @@ export class SkySim {
   removePilot(id: string) {
     const p = this.pilots.get(id);
     if (!p) return;
+    for (const o of [...this.pilots.values()]) if (o.leader === id) this.removePilot(o.id);
     this.pilots.delete(id);
     for (const m of this.missiles.values()) if (m.target === id) m.target = "";
     for (const o of this.pilots.values()) {
@@ -124,6 +133,21 @@ export class SkySim {
       o.damage.delete(id);
     }
     if (!p.bot) this.balanceBots();
+  }
+
+  // Everybody but the duplicates.
+  get players() {
+    return [...this.pilots.values()].filter((p) => !p.leader);
+  }
+
+  // On the same side: a pilot and their duplicates.
+  allies(a: Pilot, b: Pilot) {
+    return a.base === b.base;
+  }
+
+  // Who gets the credit for what this pilot does.
+  boss(p: Pilot) {
+    return p.leader ? this.pilots.get(p.leader) : p;
   }
 
   // The first base nobody owns. The room never holds more pilots than there are bases.
@@ -143,7 +167,7 @@ export class SkySim {
   balanceBots() {
     const humans = this.humans;
     const want = humans ? Math.max(0, this.fill - humans) : 0;
-    const have = this.pilots.size - humans;
+    const have = this.players.length - humans;
     this.dropBots(have - want);
     for (let n = have; n < want; n++) {
       const used = new Set([...this.pilots.values()].map((p) => p.name));
@@ -154,7 +178,7 @@ export class SkySim {
 
   // Sends n bots away. The one nobody is fighting goes first.
   private dropBots(n: number) {
-    const bots = [...this.pilots.values()].filter((p) => p.bot);
+    const bots = this.players.filter((p) => p.bot);
     bots.sort((a, b) => Number(a.alive) - Number(b.alive) || a.score - b.score);
     for (const b of bots.slice(0, Math.max(0, n))) this.removePilot(b.id);
   }
@@ -255,18 +279,18 @@ export class SkySim {
 
   // One burst at every stranger in range of an owned base. Flares do not help.
   private fireBaseGuns() {
-    for (const owner of this.pilots.values()) {
+    for (const owner of this.players) {
       const base = this.map.bases[owner.base];
       for (const v of this.pilots.values()) {
-        if (v === owner || !v.alive || v.protect > 0 || baseDistance(base, v.s) >= AA.range) continue;
+        if (this.allies(v, owner) || !v.alive || v.protect > 0 || baseDistance(base, v.s) >= AA.range) continue;
         v.hp -= AA.damage;
         v.lastHurtAt = this.tick;
         this.events.push({ type: "hurt", to: v.id, data: { by: "", amount: AA.damage, weapon: "aa" } });
         if (v.hp > 0) continue;
         // Luring somebody in earns the owner nothing; another attacker keeps the takedown.
-        v.damage.delete(owner.id);
+        for (const id of v.damage.keys()) if (this.pilots.get(id)?.base === owner.base) v.damage.delete(id);
         const by = this.recentAttacker(v);
-        this.takeDown(v, by === owner ? undefined : by, "aa", owner.id);
+        this.takeDown(v, by && this.allies(by, owner) ? undefined : by, "aa", owner.id);
       }
     }
   }
@@ -282,7 +306,7 @@ export class SkySim {
     p.flareIn = Math.max(0, p.flareIn - STEP);
     p.immune = Math.max(0, p.immune - STEP);
     p.closeIn = Math.max(0, p.closeIn - STEP);
-    if ((this.tick - p.lastHurtAt) * STEP >= HEALTH.regenDelay) p.hp = Math.min(HEALTH.max, p.hp + HEALTH.regen * STEP);
+    if ((this.tick - p.lastHurtAt) * STEP >= HEALTH.regenDelay) p.hp = Math.min(p.maxHp, p.hp + HEALTH.regen * STEP);
     for (let i = p.reloads.length - 1; i >= 0; i--) {
       p.reloads[i] -= STEP;
       if (p.reloads[i] <= 0) {
@@ -293,14 +317,15 @@ export class SkySim {
   }
 
   // --- Spawning -----------------------------------------------------------------------
-  // Parked on the pilot's own runway. Nobody can hurt or lock them until some time after take-off.
+  // Parked on the pilot's own runway, a duplicate on its pad. Nobody can hurt or lock them until some time after take-off.
   spawn(p: Pilot) {
-    const at = this.map.bases[p.base].park;
+    const base = this.map.bases[p.base];
+    const at = p.leader ? base.pads[p.slot] : base.park;
     p.s = createFlight(at.x, at.y, at.z, at.yaw, 0, GROUND.PARKED);
-    p.hp = HEALTH.max;
+    p.hp = p.maxHp;
     p.alive = true;
     p.protect = p.deathsInARow >= 2 ? PROTECT.comeback : PROTECT.spawn;
-    p.missiles = MISSILE.carried;
+    p.missiles = p.leader ? 0 : MISSILE.carried;
     p.reloads = [];
     p.flareIn = 0;
     p.immune = 0;
@@ -348,7 +373,7 @@ export class SkySim {
     const view = p.bot ? this.tick : clamp(input.view, this.tick - REWIND_TICKS, this.tick);
     const targets: (Vec & { p: Pilot })[] = [];
     for (const o of this.pilots.values()) {
-      if (o === p || !o.alive || o.protect > 0 || this.safe(o)) continue;
+      if (this.allies(o, p) || !o.alive || o.protect > 0 || this.safe(o)) continue;
       targets.push({ ...this.positionAt(o, view), p: o });
     }
     const cone = p.bot ? ASSIST.desktop : p.touch ? ASSIST.touch : ASSIST.desktop;
@@ -387,7 +412,7 @@ export class SkySim {
   }
 
   canLock(p: Pilot, o: Pilot, dir: Vec): boolean {
-    if (!o || o === p || !o.alive || o.protect > 0 || o.immune > 0 || this.safe(o)) return false;
+    if (!o || this.allies(o, p) || !o.alive || o.protect > 0 || o.immune > 0 || this.safe(o)) return false;
     if (Math.hypot(o.s.x - p.s.x, o.s.y - p.s.y, o.s.z - p.s.z) > MISSILE.lockRange) return false;
     if (angleTo(p.s, dir, o.s) > MISSILE.lockCone) return false;
     return this.map.clear(p.s, o.s) && !this.map.cloudBetween(p.s, o.s);
@@ -493,12 +518,14 @@ export class SkySim {
 
   // --- Damage and takedowns ------------------------------------------------------------------------
   hurt(v: Pilot, by: Pilot | undefined, amount: number, weapon: Weapon) {
-    if (!v.alive || v.protect > 0 || by === v || this.safe(v)) return;
+    if (!v.alive || v.protect > 0 || this.safe(v) || (by && this.allies(by, v))) return;
     v.hp -= amount;
     v.lastHurtAt = this.tick;
     if (by) {
       v.lastHurtBy = by.id;
       v.lastAttackAt = this.tick;
+      by.lastHitId = v.id;
+      by.lastHitAt = this.tick;
       const d = v.damage.get(by.id);
       const fresh = d && (this.tick - d.at) * STEP < SCORE.assistWindow;
       v.damage.set(by.id, { amount: (fresh ? d.amount : 0) + amount, at: this.tick });
@@ -512,11 +539,19 @@ export class SkySim {
   takeDown(v: Pilot, by: Pilot | undefined, weapon: Weapon, baseOf = "") {
     if (!v.alive) return;
     if (by === v) by = undefined;
+    // A duplicate's takedown pays its owner a share, or all of it when the owner had a real hand in it.
+    let byWing = false;
+    if (by?.leader) {
+      by = this.boss(by);
+      const own = by && v.damage.get(by.id);
+      byWing = !own || own.amount < SCORE.assistDamage || (this.tick - own.at) * STEP > SCORE.assistWindow;
+    }
+    const wing = !!v.leader;
     v.alive = false;
     v.hp = 0;
     v.deaths++;
     v.deathsInARow++;
-    v.respawnIn = RESPAWN.delay;
+    v.respawnIn = wing ? WING.respawn : RESPAWN.delay;
     v.boosting = v.firing = false;
     this.dropLock(v);
     const lostStreak = v.streak;
@@ -525,7 +560,15 @@ export class SkySim {
     let payback = false;
     let bounty = false;
     let streak = 0;
-    if (by) {
+    if (by && wing) {
+      points = SCORE.wingTakedown * (byWing ? SCORE.wingShare : 1);
+      by.score += points;
+    } else if (by && byWing) {
+      points = (v.bot ? SCORE.botTakedown : SCORE.takedown) * SCORE.wingShare;
+      by.score += points;
+      by.kills++;
+      v.nemesis = by.id;
+    } else if (by) {
       payback = by.nemesis === v.id;
       bounty = lostStreak >= SCORE.bountyStreak;
       points = v.bot ? SCORE.botTakedown : SCORE.takedown;
@@ -544,7 +587,7 @@ export class SkySim {
     const assists: string[] = [];
     for (const [id, d] of v.damage) {
       const o = this.pilots.get(id);
-      if (!o || o === by || d.amount < SCORE.assistDamage || (this.tick - d.at) * STEP > SCORE.assistWindow) continue;
+      if (wing || !o || o.leader || o === by || d.amount < SCORE.assistDamage || (this.tick - d.at) * STEP > SCORE.assistWindow) continue;
       o.score += SCORE.assist;
       assists.push(id);
     }
@@ -552,7 +595,7 @@ export class SkySim {
     this.events.push({
       type: "down",
       data: {
-        id: v.id, by: by?.id ?? "", weapon, baseOf, points, payback, bounty, streak, assists,
+        id: v.id, by: by?.id ?? "", byWing, weapon, baseOf, points, payback, bounty, streak, assists,
         x: v.s.x, y: v.s.y, z: v.s.z,
       },
     });
@@ -577,7 +620,7 @@ export class SkySim {
     let near = (land > 6 && s.y - land < CLOSE.ground) || this.map.hits(s.x, s.y, s.z, CLOSE.ground);
     if (!near) {
       for (const o of this.pilots.values()) {
-        if (o === p || !o.alive || Math.abs(o.s.x - s.x) > CLOSE.jet) continue;
+        if (this.allies(o, p) || !o.alive || Math.abs(o.s.x - s.x) > CLOSE.jet) continue;
         // Head-on or crossing: formation flying is not a close call.
         if (Math.hypot(o.s.x - s.x, o.s.y - s.y, o.s.z - s.z) < CLOSE.jet && Math.cos(o.s.yaw - s.yaw) < 0.5) near = true;
       }

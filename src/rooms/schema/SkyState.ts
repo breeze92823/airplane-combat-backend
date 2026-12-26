@@ -6,6 +6,7 @@ export const PilotState = schema(
   {
     name: t.string().default(""),
     bot: t.boolean().default(false),
+    leader: t.string().default(""), // a duplicate: whose. It has its leader's name
     base: t.uint8().default(0), // which home base is theirs (index in map.bases)
     paint: t.uint8().default(0), // colour index (client config.js PAINTS)
     x: t.float32().default(0),

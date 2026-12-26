@@ -59,7 +59,7 @@ export const BASE_PARTS = {
   ...Object.fromEntries(BASE_GUNS.map((g, i) => [`gun${i}`, { ...g, y: BASE.deck + 4, w: 8, h: 8, d: 8 }])),
 }
 export const BASE_PARK = { x: 0, z: 92 } // where the owner's jet waits
-export const BASE_PADS = [{ x: 36, z: 46 }, { x: 36, z: 8 }] // parking spots of the two duplicates
+export const BASE_PADS = [{ x: 32, z: 46 }, { x: 32, z: 8 }] // parking spots of the two duplicates
 const BASE_REACH = 160 // m, nothing solid further from the middle of a base
 
 // A point in a base's own axes -> the world.
@@ -77,6 +77,7 @@ function placeBases(turn) {
     const z = Math.sin(a) * BASE.ring
     const b = { index, x, z, yaw: yawOf(-x, -z) }
     b.park = { ...baseToWorld(b, BASE_PARK.x, BASE_PARK.z), y: BASE.parkY, yaw: b.yaw }
+    b.pads = BASE_PADS.map((p) => ({ ...baseToWorld(b, p.x, p.z), y: BASE.parkY, yaw: b.yaw }))
     return b
   })
 }
@@ -180,8 +181,9 @@ export function createMap(def) {
   }
 
   // The heading closest to `yaw` that stays out of every base's guns (except base `skip`), whatever
-  // the height. Inside their range it leads straight out.
-  function steerClear(x, z, yaw, skip = -1) {
+  // the height. Inside their range it leads straight out. nose: where the jet points now. Close
+  // to a base, or with the goal right behind it, it passes on that side: no dithering between the two.
+  function steerClear(x, z, yaw, nose, skip = -1) {
     const keep = AA.range + 70
     for (const b of bases) {
       if (b.index === skip) continue
@@ -192,7 +194,15 @@ export function createMap(def) {
       const at = yawOf(dx, dz)
       const off = wrapAngle(yaw - at)
       const half = dist > keep ? Math.asin(keep / dist) : Math.min(Math.PI, Math.PI / 2 + (keep - dist) / 60)
-      if (Math.abs(off) < half) return wrapAngle(at + (off < 0 ? -half : half))
+      if (Math.abs(off) >= half) continue
+      const now = wrapAngle(nose - at)
+      const clearly = Math.abs(off) > half * 0.4
+      if (dist < keep + 150 && clearly && now * off < 0 && Math.abs(now) > half * 0.85) {
+        // Passing on the wrong side already: turn back, but outwards.
+        return wrapAngle(nose + Math.sign(now) * 1.2)
+      }
+      const side = dist < keep + 150 || !clearly ? now || off : off
+      return wrapAngle(at + (side < 0 ? -half : half))
     }
     return yaw
   }
