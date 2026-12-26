@@ -1,6 +1,6 @@
 {
   "private": true,
-  "name": "jet-clash-server",
+  "name": "airplane-combat-server",
   "version": "0.1.0",
   "description": "Colyseus game server for Jet Clash",
   "type": "module",

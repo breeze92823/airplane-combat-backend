@@ -1,6 +1,6 @@
 # Jet Clash: server
 
-Colyseus 0.18 + TypeScript. The client is `../Jet-clash`; the plan is `../FIGHTER_JET_PROMPT.md`. `origin` still points at Base-Game: **do not push**.
+Colyseus 0.18 + TypeScript. The client is `../Jet-clash`; the plan is `../FIGHTER_JET_PROMPT.md`. GitHub: `breeze92823/airplane-combat-backend`; ask before pushing or deploying.
 
 - `npm start` (tsx watch, port 2567), `npm test` (mocha; one shared booted server, `test/server.ts`), `npm run loadtest` (5 scripted clients: step time, CPU, bandwidth), `npm run build`. `BOT_FILL=0` turns bots off.
 - **`src/shared/` is copied from the client repo**: never edit it here, edit there and run `npm run sync`. `test/Flight.test.ts` pins it with `test/flight-vectors.json`.
@@ -11,6 +11,7 @@ Colyseus 0.18 + TypeScript. The client is `../Jet-clash`; the plan is `../FIGHTE
 - `src/rooms/SkyRoom.ts`: room `sky`, 5 players. Runs the sim, copies it into `schema/SkyState.ts` right before each 20 Hz patch (only there: changing state during a join breaks newcomers' decoding).
 - Bases: every pilot, bot or human, owns one of the 5 in `map.bases` (`Pilot.base`) for as long as they stay. A joining human takes over a bot's. Everybody spawns parked there; spawn protection only counts down after take-off.
 - Base guns (`fireBaseGuns`, `AA`): strangers inside 450 m of an owned base die in 2 s. They earn the owner nothing; an attacker of the last 5 s keeps the takedown. `safe(p)` = inside the own base: no damage, no locks, own weapons off.
+- Duplicates: two extra `Pilot`s per player or bot, ids `<leader>/0` and `/1`, `leader` set, flown by `thinkBot` (`chooseWingTarget`, `formUp`). `players` = everybody else, `allies(a, b)` = same base, `boss(p)` = who gets the credit. `new SkySim(fill, random, 0)` turns them off in tests. `MAX_CHASERS` caps the server-flown jets after one human.
 - Input: `input` { seq, aimYaw, aimPitch, throttle, roll, buttons, view }, one per step. `cleanInput` clamps or drops it. Each client may use one step per tick (a token bucket covers bursts), so flooding gains nothing. After 8 ticks without input the server flies on and counts `ack` up itself; after 30 the autopilot takes over. `view` is the server tick the shooter was looking at.
 - To the client: `me` (private, every patch: exact flight state, `ack`, ammo, lock, warnings), private `spawn` `hit` `hurt` `bonus`, broadcast `down` `flare` `boom`.
 - Identity: **none yet**. Ids are the server's session ids; a `userId` from a client is ignored. Phase 2 adds token verification and saves.
