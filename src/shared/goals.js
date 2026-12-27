@@ -2,21 +2,21 @@
 // server's (UTC), weeks start on Monday. `stat` is what the server counts.
 const goal = (stat, n, cash, text) => ({ stat, n, cash, text })
 const EASY = [
-  goal('downs', 5, 300, 'Take down 5 jets'), goal('rounds', 2, 300, 'Finish 2 rounds'),
+  goal('downs', 5, 300, 'Take down 5 jets'), goal('minutes', 10, 300, 'Fly for 10 minutes'),
   goal('assists', 2, 300, 'Get 2 assists'), goal('targets', 4, 300, 'Shoot 4 balloons, tanks or crates'),
 ]
 const SKILL = [
   goal('missiles', 4, 500, 'Take down 4 jets with missiles'), goal('stunts', 3, 500, 'Fly 3 stunt routes'),
   goal('streak3', 2, 500, 'Reach a streak of 3 twice'), goal('close', 6, 500, 'Survive 6 close calls'),
 ]
-const ROUND = [
-  goal('wins', 1, 600, 'Win a round'), goal('rush', 3, 600, 'Take down 3 jets in the Final Rush'),
-  goal('podium', 3, 600, 'Finish in the top 3 three times'), goal('payback', 2, 600, 'Get 2 paybacks'),
+const FIGHT = [
+  goal('bounties', 1, 600, 'Collect a bounty'), goal('streak5', 1, 600, 'Reach a streak of 5'),
+  goal('guns', 6, 600, 'Take down 6 jets with guns'), goal('payback', 2, 600, 'Get 2 paybacks'),
 ]
-const POOLS = [EASY, SKILL, ROUND]
+const POOLS = [EASY, SKILL, FIGHT]
 export const WEEKLY = [
-  goal('downs', 60, 2500, 'Take down 60 jets'), goal('rounds', 20, 2500, 'Finish 20 rounds'),
-  goal('wins', 5, 3000, 'Win 5 rounds'), goal('missiles', 25, 2500, 'Take down 25 jets with missiles'),
+  goal('downs', 60, 2500, 'Take down 60 jets'), goal('minutes', 90, 2500, 'Fly for 90 minutes'),
+  goal('bosses', 3, 3000, 'Bring down the airship 3 times'), goal('missiles', 25, 2500, 'Take down 25 jets with missiles'),
   goal('stunts', 15, 2000, 'Fly 15 stunt routes'),
 ]
 export const DAILY_CASH = [300, 400, 500, 650, 800, 1000, 2000]

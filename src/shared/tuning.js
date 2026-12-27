@@ -61,7 +61,7 @@ export const LANDING = {
 
 // Home bases (map.js places them). Their deck is a box on the water, long side along the runway.
 export const BASE = {
-  count: 5, // also the players per room (ROOM_MAX_CLIENTS in the server's constants.ts)
+  count: 5, // one per player: ROOM_MAX_CLIENTS in the server's constants.ts has to be the same (tested)
   ring: 2050, // m from the centre: open sea, and the whole base stays inside the arena
   deck: 14, // m, height of the deck above the sea
   parkY: 16.9, // m, a jet standing on its wheels
@@ -154,8 +154,17 @@ export const CASH = {
   boss: 500, // for everybody with a share in bringing it down
   bossFinal: 200, // on top, for the last hit
 }
-// A round, its results, and the next one in the same room.
+// Play never stops: no timer, no results. The airship comes by itself and leaves again.
+export const ENDLESS = {
+  payEvery: 5, // minutes in the air...
+  pay: 200, // ...for which everybody gets this
+  bossEvery: 600, // s between two visits of the airship
+  bossStay: 240, // s it stays
+  bossGrace: 5, // s after it appears in which nobody crashes into it
+}
+// Rounds, switched off for now (`on`): a round, its results, and the next one in the same room.
 export const ROUND = {
+  on: false,
   play: 270, // s
   rush: 45, // the last s of it: double score
   results: 20,
@@ -177,4 +186,4 @@ export const WING = {
 }
 export const MAX_CHASERS = 3 // server-flown jets hunting one player at a time
 
-export const FILL_PILOTS = 5 // bots fill the room to this many
+export const FILL_PILOTS = BASE.count // bots fill the room to this many

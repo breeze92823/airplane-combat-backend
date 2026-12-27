@@ -7,7 +7,8 @@ Colyseus 0.18 + TypeScript. The client is `../Jet-clash`; the plan is `../FIGHTE
 - **`src/shared/` is copied from the client repo**: never edit it here, edit there and run `npm run sync`. `test/Flight.test.ts` pins it with `test/flight-vectors.json`.
 
 ## How it works
-- Rounds: `sim.rounds` (the room switches it on; tests are without). `endRound` pays, `startRound` respawns everybody; nothing counts or hurts while `over`. Players are `manual`: they come back on `respawn`. `hold` = an ad covers the screen; `novice` = first flight.
+- Endless play: `sim.endless`, what the room uses. `callBoss` / `endBoss` by `bossLeft`; `flown` pays every 5 minutes and pushes `minute`. `minute` and `share` events are only counted, not sent.
+- Rounds: `sim.rounds`, off for now (`ROUND.on`), still tested. `endRound` pays, `startRound` respawns everybody; nothing counts or hurts while `over`. Players are `manual`: they come back on `respawn`. `hold` = an ad covers the screen; `novice` = first flight.
 - Boss: `startBoss` / `stepBoss` / `hitBoss`. To bots, locks and missiles each part is a pilot-like thing (`quarry(id)`, base -1). While `sim.boss` is there nobody can hurt or lock a pilot. Health is for the people in the room when the round starts, not the bots.
 - Maps: `sim.map` changes in `startRound` (`useMap`), never use a map from the module. `test/Maps.test.ts` checks every map: take-offs, stunt gates, shipping lanes, the airship's way, bot fights. `MAP=2` runs one.
 - `events.ts`: the knobs Bloxity events may turn, clamped to their ranges. Rules reach the sim through `sim.knobs`, `kMove` in the flight state is the jet speed.

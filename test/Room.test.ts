@@ -2,6 +2,9 @@ import assert from "assert";
 import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
+import { ROOM_MAX_CLIENTS } from "../src/constants.js";
+import { getMap, MAP_COUNT } from "../src/shared/maps.js";
+import { BASE } from "../src/shared/tuning.js";
 import { cleanName } from "../src/rooms/SkyRoom.js";
 import { testServer } from "./server.js";
 
@@ -54,11 +57,21 @@ describe("sky room", () => {
     assert.strictEqual((room as any).sim.pilots.get(c.sessionId).score, 0);
   });
 
-  it("holds five players: the sixth gets another room", async () => {
+  it("has exactly one base for every player", () => {
+    assert.strictEqual(ROOM_MAX_CLIENTS, BASE.count);
+    for (let i = 0; i < MAP_COUNT; i++) assert.strictEqual(getMap(i).bases.length, ROOM_MAX_CLIENTS);
+  });
+
+  it("holds five players, each on their own base: the sixth gets another room", async () => {
     const rooms: any[] = [];
     for (let i = 0; i < 6; i++) rooms.push(quiet(await colyseus.sdk.joinOrCreate("sky", { name: `P${i}` })));
     assert.strictEqual(new Set(rooms.slice(0, 5).map((r) => r.roomId)).size, 1);
     assert.notStrictEqual(rooms[5].roomId, rooms[0].roomId);
+    const s: any = rooms[0].state;
+    const people = () => [...(s.pilots?.values() ?? [])].filter((p: any) => !p.leader);
+    for (let i = 0; i < 60 && !(people().length === 5 && people().every((p: any) => !p.bot)); i++) await sleep(50);
+    assert.ok(people().every((p: any) => !p.bot), "the bots made room");
+    assert.strictEqual(new Set(people().map((p: any) => p.base)).size, ROOM_MAX_CLIENTS);
   });
 
   it("cleans names", () => {

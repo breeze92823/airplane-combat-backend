@@ -3,7 +3,8 @@
 // The game on Bloxity (the client's GAME_SLUG): token checks are made for it.
 export const GAME_SLUG = "airplane-combat";
 
-// Players per room, one home base each (BASE.count in shared/tuning.js). deploy.yml reads this line and sends it as `roomSize`.
+// Players per room, one home base each: always the same number as BASE.count in shared/tuning.js, which
+// test/Room.test.ts checks before every deploy. deploy.yml reads this line and sends it as `roomSize`.
 export const ROOM_MAX_CLIENTS = 5;
 
 export const NAME_MAX = 20; // display name length

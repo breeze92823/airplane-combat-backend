@@ -3,7 +3,7 @@ import assert from "assert";
 import { applyKnobs, KNOBS, knobValues, onKnobsChange } from "../src/events.js";
 import { bossAt, BOSS, isBossRound } from "../src/shared/boss.js";
 import { createFlight, stepFlight } from "../src/shared/flight.js";
-import { getMap, MAP_COUNT, mapOfRound } from "../src/shared/maps.js";
+import { getMap, MAP_COUNT, mapOfRound, ROTATION } from "../src/shared/maps.js";
 import { mulberry32 } from "../src/shared/math.js";
 import { SHIP_KINDS, shipAt } from "../src/shared/ships.js";
 import { AA, BASE, BTN, GROUND, JET_RADIUS, ROUND, TICK_RATE } from "../src/shared/tuning.js";
@@ -14,9 +14,9 @@ const idle = { seq: 0, aimYaw: 0, aimPitch: 0, throttle: 0, roll: 0, buttons: 0,
 const wanted = process.env.MAP ? [Number(process.env.MAP)] : [0, 1, 2, 3];
 
 describe("maps", () => {
-  it("take turns by round", () => {
+  it("only Coral Isles is played for now, boss rounds too", () => {
     assert.strictEqual(MAP_COUNT, 4);
-    assert.deepStrictEqual([1, 2, 3, 4, 5].map(mapOfRound), [0, 1, 2, 3, 0]);
+    assert.deepStrictEqual([1, 2, 3, 4, 5, 10].map((no) => getMap(mapOfRound(no)).id), Array(6).fill("coral-isles"));
   });
   for (const i of wanted) {
     describe(getMap(i).name, () => {
@@ -81,13 +81,15 @@ describe("maps", () => {
       });
     });
   }
-  it("a new round brings the next map, its targets, and everybody to their base", () => {
+  it("a new round brings its map, its targets, and everybody to their base", () => {
     const sim = new SkySim(0, mulberry32(2), 0);
     sim.rounds = true;
     const a = sim.addPilot("a", "A", { manual: true });
     sim.left = 0; sim.step();
     assert.strictEqual(sim.map, getMap(0));
+    ROTATION.push(1); // as if two were played
     sim.left = 0; sim.step();
+    ROTATION.pop();
     assert.strictEqual(sim.map, getMap(1));
     assert.strictEqual(sim.targets.length, getMap(1).targets.length);
     assert.ok(a.s.ground && sim.left > ROUND.play - 1);

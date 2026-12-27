@@ -1,6 +1,6 @@
 import { TARGET_KINDS, TARGET_RESPAWN, targetAt } from "../shared/targets.js";
 import {
-  AA, ARENA, ASSIST, BASE, BTN, CASH, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, HOLD, JET_RADIUS, MISSILE, NOVICE, PROTECT, RESPAWN, REWIND_TICKS,
+  AA, ARENA, ASSIST, BASE, BTN, CASH, CLOSE, ENDLESS, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, HOLD, JET_RADIUS, MISSILE, NOVICE, PROTECT, RESPAWN, REWIND_TICKS,
   ROUND,
   SCORE, STEP, STREAKS, TICK_RATE, WING,
 } from "../shared/tuning.js";
@@ -41,6 +41,7 @@ export interface Pilot {
   respawnIn: number; // s
   manual: boolean; // comes back only when the player asks to (their death screen)
   asked: boolean; // they did
+  lifeScore: number; // score when this life began
   bossDamage: number; // to the airship this round
   flown: number; // s in the air this round
   roundCash: number; // cash when the round began
@@ -124,6 +125,9 @@ export class SkySim {
   // What a Bloxity event has changed (events.ts).
   knobs = { moveSpeed: 1, missileReload: 1, bossChance: 1 };
   private nextId = 1;
+  // Endless play: the room switches it on. bossLeft: s until the airship comes, or leaves when it is here.
+  endless = false;
+  bossLeft: number = ENDLESS.bossEvery;
   // Rounds: the room switches them on. `left` s of play, or of results when `over`.
   rounds = false;
   round = 1;
@@ -154,7 +158,7 @@ export class SkySim {
     const p: Pilot = {
       id, name, account: "", base: leader ? leader.base : this.freeBase(), leader: leader?.id ?? "", slot: opts.slot ?? 0, bot: leader ? createWingBrain(this.random) : opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
       s: createFlight(), hp: 0, maxHp: leader ? WING.health : HEALTH.max, jet: "sparrow", kit: leader ? { ...kitOf("sparrow"), power: "" } : kitOf("sparrow"), nextKit: null, alive: false, respawnIn: 0, protect: 0,
-      manual: !!opts.manual, asked: false, bossDamage: 0, flown: 0, roundCash: 0, novice: 0, revives: 0, revive: false, fell: null, untouched: this.left > ROUND.play - 20, holdAsked: false, holding: 0,
+      manual: !!opts.manual, asked: false, lifeScore: 0, bossDamage: 0, flown: 0, roundCash: 0, novice: 0, revives: 0, revive: false, fell: null, untouched: this.left > ROUND.play - 20, holdAsked: false, holding: 0,
       missiles: MISSILE.carried, reloads: [], flareIn: 0, immune: 0,
       lockId: "", lockT: 0, lockLost: 0,
       score: 0, cash: 0, paidBy: new Map(), kills: 0, deaths: 0, streak: 0, deathsInARow: 0,
@@ -311,6 +315,7 @@ export class SkySim {
   step() {
     this.tick++;
     if (this.boss) this.stepBoss();
+    if (this.endless && (this.bossLeft -= STEP) <= 0) this.boss ? this.endBoss() : this.callBoss();
     if (this.rounds && (this.left -= STEP) <= 0) this.over ? this.startRound() : this.endRound();
     for (const p of this.pilots.values()) {
       if (p.bot) {
@@ -339,6 +344,30 @@ export class SkySim {
   }
 
   // --- The airship ------------------------------------------------------------------------
+  // It appears while everybody flies: fights end at once, and start again when it is gone.
+  private callBoss() {
+    this.startBoss();
+    this.bossLeft = ENDLESS.bossStay;
+    this.ceasefire();
+    for (const p of this.pilots.values()) p.bossDamage = 0;
+    this.events.push({ type: "boss", data: { state: "come" } });
+  }
+  private endBoss() {
+    const { down } = this.boss;
+    for (const p of this.players) if (!p.bot && p.bossDamage > 0) this.events.push({ type: "share", to: p.id, data: { damage: p.bossDamage } });
+    this.boss = null;
+    this.bossLeft = ENDLESS.bossEvery / this.knobs.bossChance;
+    this.ceasefire();
+    for (const p of this.pilots.values()) if (p.alive) p.protect = Math.max(p.protect, PROTECT.spawn); // time to look around
+    this.events.push({ type: "boss", data: { state: down ? "down" : "away" } });
+  }
+  private ceasefire() {
+    this.missiles.clear();
+    for (const p of this.pilots.values()) {
+      this.dropLock(p);
+      p.damage.clear();
+    }
+  }
   startBoss() {
     const max = BOSS_PARTS.map((_, i) => bossHealth(i, this.humans));
     const at = bossAt(this.time, { x: 0, y: 0, z: 0, yaw: 0 });
@@ -361,6 +390,7 @@ export class SkySim {
     return this.boss ? this.boss.parts : this.pilots.values();
   }
   hitsBoss(x: number, y: number, z: number, r: number) {
+    if (this.endless && this.bossLeft > ENDLESS.bossStay - ENDLESS.bossGrace) return false;
     return !!this.boss && !this.boss.down && hitsBoss(this.boss.at, x, y, z, r);
   }
 
@@ -411,6 +441,7 @@ export class SkySim {
     for (const p of this.players) if (p.bossDamage >= share) this.earnBoss(p.id, CASH.boss, "boss");
     this.earnBoss(by.id, CASH.bossFinal, "final");
     this.left = Math.min(this.left, BOSS.ending);
+    this.bossLeft = Math.min(this.bossLeft, BOSS.ending);
   }
   private earnBoss(id: string, amount: number, kind: string) {
     const p = this.pilots.get(id);
@@ -555,6 +586,10 @@ export class SkySim {
     if (p.kit.power === "slip" && s.rollT > 0 && !wasRolling) this.shake(p);
     if (!s.ground && p.starved <= AUTOPILOT_TICKS) {
       p.flown += STEP;
+      if (this.endless && !p.bot && Math.floor(p.flown / 60) > Math.floor((p.flown - STEP) / 60)) {
+        this.events.push({ type: "minute", to: p.id, data: {} });
+        if (Math.floor(p.flown / 60) % ENDLESS.payEvery === 0) this.reward(p, ENDLESS.pay, "flight");
+      }
       p.novice = Math.max(0, p.novice - STEP);
     }
     if (s.ground) return; // on the runway: no weapons, and nothing to crash into
@@ -658,6 +693,7 @@ export class SkySim {
     p.hp = p.maxHp;
     p.alive = true;
     p.asked = false;
+    p.lifeScore = p.score;
     p.revives = 0;
     p.protect = p.deathsInARow >= 2 ? PROTECT.comeback : PROTECT.spawn;
     p.missiles = p.leader ? 0 : p.kit.missiles;

@@ -9,7 +9,7 @@ import { LOOK_KINDS, lookIndex } from "../shared/looks.js";
 import { knobValues, onKnobsChange } from "../events.js";
 import { mapOfRound } from "../shared/maps.js";
 import { drawnRoll, packFlight } from "../shared/flight.js";
-import { MISSILE, PATCH_MS, STEP } from "../shared/tuning.js";
+import { MISSILE, PATCH_MS, ROUND, STEP } from "../shared/tuning.js";
 import { SkySim, type Pilot, type SimEvent } from "../sim/world.js";
 import { FLAG, MissileState, PilotState, SkyState } from "./schema/SkyState.js";
 
@@ -44,6 +44,7 @@ export class SkyRoom extends Room<{ state: SkyState }> {
   private seats = new Map<string, Seat>(); // session id -> account and Cash
   private resets = new Map<string, number>(); // session id -> sim time
   private looks = new Map<string, Record<string, string>>(); // session id -> cosmetics worn, by kind
+  private counted = new Map<string, number>(); // session id -> score already counted for mastery
   private doubles = new Map<string, number>(); // session id -> Cash of the last round, to double for a video
   private routes = new Map<string, Set<string>>(); // session id -> stunt routes flown
   private lives = new Map<string, number>(); // pilot id -> spawn count
@@ -105,7 +106,8 @@ export class SkyRoom extends Room<{ state: SkyState }> {
   };
 
   onCreate() {
-    this.sim.rounds = true;
+    this.sim.rounds = ROUND.on;
+    this.sim.endless = !ROUND.on;
     this.useKnobs();
     this.offKnobs = onKnobsChange(() => this.useKnobs());
     // Fixed steps from a measured clock; a long stall is dropped, not replayed.
@@ -118,7 +120,10 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       this.flushEvents();
     }, 1000 / 60);
     this.clock.setInterval(() => {
-      for (const seat of this.seats.values()) seat.tick();
+      for (const [id, seat] of this.seats) {
+        this.countPoints(id);
+        seat.tick();
+      }
     }, SEAT_TICK_MS);
   }
 
@@ -165,6 +170,15 @@ export class SkyRoom extends Room<{ state: SkyState }> {
     }
   }
 
+  // Points since the last look go to the mastery of the jet they were made with.
+  private countPoints(id: string) {
+    const p = this.sim.pilots.get(id);
+    if (!p) return;
+    const more = Math.round(p.score - (this.counted.get(id) ?? 0));
+    this.counted.set(id, p.score);
+    if (more > 0) this.seats.get(id)?.count(`mastery.${p.jet}`, more);
+  }
+
   // What the missions count.
   private count(e: SimEvent) {
     const to = (id: string, stat: string, n = 1) => this.seats.get(id)?.count(stat, n);
@@ -173,12 +187,12 @@ export class SkyRoom extends Room<{ state: SkyState }> {
     if (e.type === "earned") {
       const p = this.sim.pilots.get(e.to);
       d.cash = Math.round(d.cash * (this.seats.get(e.to)?.multiplier ?? 1) * (knobValues().coinsMultiplier as number));
-      if (p && d.score > 0) this.seats.get(e.to)?.count(`mastery.${p.jet}`, d.score);
       this.doubles.set(e.to, d.cash);
       if (this.sim.boss) score("boss-damage", who(e.to), Math.round(p?.bossDamage ?? 0));
-      else score("round-score", who(e.to), d.score);
       if (!this.sim.boss && d.place === 1 && d.score > 0 && p?.untouched && !d.idle && p.flown > UNTOUCHED) award(who(e.to), "untouchable");
-    } else if (e.type === "cash" && d.kind === "boss") this.seats.get(e.to)?.count("bosses");
+    } else if (e.type === "share") score("boss-damage", who(e.to), Math.round(d.damage));
+    else if (e.type === "minute") to(e.to, "minutes");
+    else if (e.type === "cash" && d.kind === "boss") this.seats.get(e.to)?.count("bosses");
     else if (e.type === "cash" && d.kind === "final") award(who(e.to), "boss-breaker");
     else if (e.type === "bonus" && d.kind === "stunt") {
       const flown = this.routes.get(e.to) ?? new Set();
@@ -209,6 +223,9 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       to(d.by, "downs");
       if (!v.bot) to(d.by, "people");
       if (d.weapon === "missile") to(d.by, "missiles");
+      if (d.weapon === "guns") to(d.by, "guns");
+      if (d.bounty) to(d.by, "bounties");
+      if (d.streak === 5) to(d.by, "streak5");
       if (d.streak === 3) to(d.by, "streak3");
       if (d.payback) to(d.by, "payback");
       if (this.sim.worth > 1) to(d.by, "rush");
@@ -222,6 +239,9 @@ export class SkyRoom extends Room<{ state: SkyState }> {
 
   onLeave(client: Client) {
     this.flushEvents(); // Cash of the last step
+    if (this.sim.pilots.get(client.sessionId)?.alive) this.endLife(client.sessionId);
+    this.countPoints(client.sessionId);
+    this.counted.delete(client.sessionId);
     this.sim.removePilot(client.sessionId);
     const seat = this.seats.get(client.sessionId);
     if (seat?.account && seat.save) {
@@ -242,6 +262,13 @@ export class SkyRoom extends Room<{ state: SkyState }> {
     for (const c of this.clients) this.sendMe(c);
   }
 
+  // The points of one life: the "Best Flight" board.
+  private endLife(id: string) {
+    const p = this.sim.pilots.get(id);
+    const seat = this.seats.get(id);
+    if (p && seat) score("best-flight", seat.account, Math.round(p.score - p.lifeScore));
+  }
+
   private flushEvents() {
     const events = this.sim.events;
     if (!events.length) return;
@@ -253,6 +280,8 @@ export class SkyRoom extends Room<{ state: SkyState }> {
         paid.count(`log.m${monthOf(Date.now())}`, e.data.amount as number);
       }
       this.count(e);
+      if (e.type === "down") this.endLife(e.data.id as string);
+      if (e.type === "minute" || e.type === "share") continue; // only for counting
       if (e.type === "spawn") this.lives.set(e.to, (this.lives.get(e.to) ?? 0) + 1);
       if (!e.to) this.broadcast(e.type, e.data);
       else this.clients.find((c) => c.sessionId === e.to)?.send(e.type, e.data);
@@ -268,7 +297,7 @@ export class SkyRoom extends Room<{ state: SkyState }> {
     state.map = mapOfRound(sim.rounds ? sim.round : 1);
     state.over = sim.over;
     state.boss = sim.boss ? String.fromCharCode(...sim.boss.hp.map((h, i) => Math.ceil((h / sim.boss.max[i]) * 100))) : "";
-    state.left = Math.max(0, Math.ceil(sim.left));
+    state.left = Math.max(0, Math.ceil(sim.endless ? sim.bossLeft : sim.left));
     let targets = 0;
     sim.targets.forEach((t, i) => { if (t.health > 0) targets |= 1 << i; });
     state.targets = targets >>> 0;

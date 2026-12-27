@@ -57,13 +57,13 @@ describe("what Bloxity is told", () => {
   });
   it("scores in batches: sums added up, bests kept, nonsense left out", async () => {
     for (const n of [1, 1, 1]) score("takedowns", "u", n);
-    for (const n of [300, 900, 500]) score("round-score", "u", n);
+    for (const n of [300, 900, 500]) score("best-flight", "u", n);
     for (const n of [NaN, -5, 1.5, 0]) score("streak", "u", n);
     score("streak", "", 5);
     await flushPlatform();
     const [{ body, auth }] = to("/v1/leaderboards/hosted/airplane-combat/report");
     assert.strictEqual(auth, "Bearer secret");
-    assert.deepStrictEqual(body.scores, [{ board: "takedowns", userId: "legion_u", score: 3 }, { board: "round-score", userId: "legion_u", score: 900 }]);
+    assert.deepStrictEqual(body.scores, [{ board: "takedowns", userId: "legion_u", score: 3 }, { board: "best-flight", userId: "legion_u", score: 900 }]);
     assert.deepStrictEqual(body.boards, BOARDS);
   });
   it("stops asking when it is refused", async () => {
@@ -77,11 +77,11 @@ describe("what Bloxity is told", () => {
   it("profile stats from the save", async () => {
     report("u", readSave({ xp: 0, wins: 3, downs: 7, streak: 5, jets: ["wasp"] }));
     await flushPlatform();
-    assert.deepStrictEqual(to("/v1/games/airplane-combat/stats")[0].body.players, [{ userId: "legion_u", stats: { pilot_level: 1, wins: 3, takedowns: 7, best_streak: 5, jets_owned: 2, bosses_beaten: 0 } }]);
+    assert.deepStrictEqual(to("/v1/games/airplane-combat/stats")[0].body.players, [{ userId: "legion_u", stats: { pilot_level: 1, takedowns: 7, best_streak: 5, jets_owned: 2, bosses_beaten: 0 } }]);
   });
   it("ribbons once, old players too, again after a failure", async () => {
     answer = (p) => (p.endsWith("/owned") ? { owned: { u: ["first-flight"] } } : {});
-    const s = readSave({ wins: 1 });
+    const s = readSave({ downs: 50 });
     award("u", "first-blood");
     await ribbonsOf("u", s);
     award("u", "first-blood");

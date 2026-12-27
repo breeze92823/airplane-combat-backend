@@ -1,4 +1,4 @@
-// The four maps, one after the other by round. Bases and ships are at the same places in all of them, so
+// Four maps, of which ROTATION says which are played, one after the other by round. Bases and ships are at the same places in all of them, so
 // flying, landing and sailing never depend on the map. Each is worked out when it is first needed.
 // How they look is in the client's moods.js.
 import { CORAL_ISLES, createMap } from './map.js'
@@ -99,4 +99,6 @@ const makers = [() => CORAL_ISLES, canyon, frost, city]
 const ready = []
 export const MAP_COUNT = makers.length
 export const getMap = (i) => (ready[i] ||= makers[i]())
-export const mapOfRound = (no) => (no - 1) % MAP_COUNT
+// For now only Coral Isles. All four: [0, 1, 2, 3] (Coral Isles, Canyon Run, Frost Peaks, Neon City).
+export const ROTATION = [0]
+export const mapOfRound = (no) => ROTATION[(no - 1) % ROTATION.length]

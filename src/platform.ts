@@ -42,7 +42,7 @@ const chunks = <T>(list: T[], n: number) => Array.from({ length: Math.ceil(list.
 
 // --- Leaderboards. The same list is in the client's bloxity.js. The first declaration is for good. ---
 export const BOARDS = [
-  { id: "round-score", label: "Best Round", order: "desc", mode: "best", format: "number", reset: "weekly" },
+  { id: "best-flight", label: "Best Flight", order: "desc", mode: "best", format: "number", reset: "weekly" },
   { id: "takedowns", label: "Takedowns", order: "desc", mode: "sum", format: "number", reset: "weekly" },
   { id: "streak", label: "Best Streak", order: "desc", mode: "best", format: "number", reset: "none" },
   { id: "boss-damage", label: "Boss Damage", order: "desc", mode: "sum", format: "number", reset: "weekly" },
@@ -69,7 +69,6 @@ async function sendScores() {
 // --- Profile stats ----------------------------------------------------------------------------------
 const STATS = [
   { key: "pilot_level", label: "Pilot Level", type: "number", sortOrder: 1 },
-  { key: "wins", label: "Rounds Won", type: "number", sortOrder: 2 },
   { key: "takedowns", label: "Takedowns", type: "number", sortOrder: 3 },
   { key: "best_streak", label: "Best Streak", type: "number", sortOrder: 4 },
   { key: "jets_owned", label: "Jets Owned", type: "number", sortOrder: 5 },
@@ -78,7 +77,7 @@ const STATS = [
 const stats = new Map<string, Record<string, number>>();
 export function report(id: string, s: Save) {
   if (!hosted()) return;
-  stats.set(user(id), { pilot_level: levelOf(s.xp), wins: s.wins ?? 0, takedowns: s.downs ?? 0, best_streak: s.streak ?? 0, jets_owned: s.jets.length, bosses_beaten: s.bosses ?? 0 });
+  stats.set(user(id), { pilot_level: levelOf(s.xp), takedowns: s.downs ?? 0, best_streak: s.streak ?? 0, jets_owned: s.jets.length, bosses_beaten: s.bosses ?? 0 });
 }
 async function sendStats() {
   const rows = [...stats].map(([userId, values]) => ({ userId, stats: values }));
@@ -92,14 +91,14 @@ const ribbon = (key: string, name: string, description: string, rarity: string, 
 export const RIBBONS = [
   ribbon("first-flight", "First Flight", "Join the game", "common", () => true),
   ribbon("first-blood", "First Takedown", "Take down a jet", "common", null),
-  ribbon("top-gun", "Top Gun", "Win a round", "uncommon", (s) => (s.wins ?? 0) > 0),
+  ribbon("top-gun", "Top Gun", "Take down 50 players", "uncommon", (s) => (s.downs ?? 0) >= 50),
   ribbon("stunt-pilot", "Stunt Pilot", "Fly every stunt route in one visit", "uncommon", null),
   ribbon("payback", "Payback", "Get 25 paybacks", "uncommon", (s) => (s.paybacks ?? 0) >= 25),
   ribbon("streak-8", "Sky Legend", "Reach a streak of 8", "rare", (s) => (s.streak ?? 0) >= 8),
   ribbon("collector", "Collector", "Own 5 jets", "rare", (s) => s.jets.length >= 5),
   ribbon("boss-breaker", "Boss Breaker", "Land the last hit on the airship", "epic", null),
   ribbon("prestige-1", "Prestige", "Prestige once", "epic", (s) => (s.prestige ?? 0) > 0),
-  ribbon("untouchable", "Untouchable", "Win a full round without going down", "legendary", null),
+  ribbon("untouchable", "Untouchable", "Take down 12 in a row without going down", "legendary", (s) => (s.streak ?? 0) >= 12),
 ];
 const owned = new Map<string, Set<string>>(); // account -> what Bloxity says they have
 let awards: { userId: string; key: string }[] = [];
