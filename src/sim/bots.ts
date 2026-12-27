@@ -48,6 +48,12 @@ function avoid(sim: SkySim, p: Pilot, aim: { yaw: number; pitch: number }): bool
     probe.x = s.x + d.x * k;
     probe.y = s.y + d.y * k;
     probe.z = s.z + d.z * k;
+    if (sim.hitsBoss(probe.x, probe.y, probe.z, 22)) {
+      // Around the airship: over it or under it, whichever is closer.
+      aim.pitch = s.y > sim.boss.at.y ? 0.8 : -0.6;
+      aim.yaw = s.yaw + (sim.boss.at.x * d.z - sim.boss.at.z * d.x > s.x * d.z - s.z * d.x ? 0.5 : -0.5);
+      return true;
+    }
     if (!sim.map.hits(probe.x, probe.y, probe.z, 26, sim.time)) continue;
     // Climb, and turn to whichever side is lower.
     const l = sim.map.heightAt(s.x - Math.sin(s.yaw + 0.7) * k, s.z - Math.cos(s.yaw + 0.7) * k);
@@ -68,7 +74,7 @@ export function safeInput(sim: SkySim, p: Pilot): Partial<Input> {
 }
 
 // May p go after o at all?
-const fair = (sim: SkySim, p: Pilot, o: Pilot) => o.alive && o.protect <= 0 && !sim.allies(p, o) && !sim.safe(o);
+const fair = (sim: SkySim, p: Pilot, o: Pilot) => o.alive && (o.base < 0 || !sim.boss) && o.protect <= 0 && !sim.allies(p, o) && !sim.safe(o);
 
 // How many other server-flown jets are after each pilot.
 function countChasers(sim: SkySim, p: Pilot) {
@@ -80,6 +86,7 @@ function countChasers(sim: SkySim, p: Pilot) {
 // A duplicate goes for what its leader is fighting, then for whoever shoots at the leader or itself.
 function chooseWingTarget(sim: SkySim, p: Pilot, lead: Pilot): string {
   if (!lead.alive || lead.s.ground) return "";
+  if (sim.boss) return choosePart(sim, p, lead);
   const recent = (tick: number) => (sim.tick - tick) * STEP < WING.assist;
   const chasers = countChasers(sim, p);
   const ok = (id: string) => {
@@ -141,7 +148,19 @@ function formUp(sim: SkySim, p: Pilot, lead: Pilot, aim: { yaw: number; pitch: n
   return along > 18 ? 1 : along < -12 ? -1 : 0;
 }
 
+// A part of the airship: what the leader shoots at, else any that can be hurt.
+function choosePart(sim: SkySim, p: Pilot, lead?: Pilot): string {
+  const open = sim.boss.parts.filter((o) => o.alive);
+  if (lead && open.some((o) => o.id === lead.lastHitId)) return lead.lastHitId;
+  if (open.some((o) => o.id === p.bot.target)) return p.bot.target;
+  return open.length ? open[Math.floor(sim.random() * open.length)].id : "";
+}
+
 function chooseTarget(sim: SkySim, p: Pilot, b: Brain) {
+  if (sim.boss) {
+    b.target = choosePart(sim, p);
+    return;
+  }
   // Nearest first, players before duplicates, never too many on one human, and some randomness so
   // they spread out.
   const chasers = countChasers(sim, p);
@@ -173,19 +192,19 @@ export function thinkBot(sim: SkySim, p: Pilot): Input {
   }
   b.wobble += STEP;
   b.retarget -= STEP;
-  let target = sim.pilots.get(b.target);
+  let target = sim.quarry(b.target);
   const lead = sim.pilots.get(p.leader);
   if (lead) {
     if (b.retarget <= 0 || !target || !fair(sim, p, target)) {
       b.target = chooseWingTarget(sim, p, lead);
       b.retarget = 0.4;
-      target = sim.pilots.get(b.target);
+      target = sim.quarry(b.target);
     }
     if (!target) b.breakaway = 0;
   } else if (b.retarget <= 0 || !target?.alive || sim.safe(target)) {
     chooseTarget(sim, p, b);
     b.retarget = 4 + sim.random() * 5;
-    target = sim.pilots.get(b.target);
+    target = sim.quarry(b.target);
     b.roam = { x: (sim.random() - 0.5) * 2400, y: 180 + sim.random() * 260, z: (sim.random() - 0.5) * 2400 };
   }
 

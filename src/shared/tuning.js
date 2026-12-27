@@ -106,6 +106,8 @@ export const FLARE = { cooldown: 12, immune: 1.5 } // s
 
 export const HEALTH = { max: 100, regen: 8, regenDelay: 6 } // hp/s after s without damage
 export const PROTECT = { spawn: 3, comeback: 5 } // s of protection, counted from leaving the own base
+// A pilot's very first flight: people cannot hurt them for so many s in the air, or until they hurt a person.
+export const NOVICE = 60
 export const RESPAWN = { delay: 3 } // s (the Bloxity death screen replaces this in Phase 2)
 export const JET_RADIUS = 4 // m, against terrain and rocks
 
@@ -146,7 +148,21 @@ export const CASH = {
   // cannot farm each other. Bots always pay in full.
   repeat: [1, 0.5, 0.25],
   repeatWindow: 300, // s
+  round: 150, // taking part, for whoever flew ROUND.minFlown s of it
+  win: 300, // on top, for the highest score
+  bossPart: 60, // for everybody who shot at a part of the airship that is now gone
+  boss: 500, // for everybody with a share in bringing it down
+  bossFinal: 200, // on top, for the last hit
 }
+// A round, its results, and the next one in the same room.
+export const ROUND = {
+  play: 270, // s
+  rush: 45, // the last s of it: double score
+  results: 20,
+  minFlown: 60,
+}
+// While an ad covers a player's screen: the autopilot flies, nobody can hurt them and they earn nothing.
+export const HOLD = { quiet: 5, max: 90 } // s without combat before it starts, s it lasts at most
 export const STREAKS = [3, 5, 8, 12]
 export const CLOSE = { ground: 9, jet: 24, minSpeed: 100, cooldown: 5, survive: 0.6 }
 

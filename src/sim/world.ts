@@ -1,11 +1,15 @@
 import { TARGET_KINDS, TARGET_RESPAWN, targetAt } from "../shared/targets.js";
 import {
-  AA, ASSIST, BASE, BTN, CASH, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, JET_RADIUS, MISSILE, PROTECT, RESPAWN, REWIND_TICKS,
+  AA, ARENA, ASSIST, BASE, BTN, CASH, CLOSE, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, HOLD, JET_RADIUS, MISSILE, NOVICE, PROTECT, RESPAWN, REWIND_TICKS,
+  ROUND,
   SCORE, STEP, STREAKS, TICK_RATE, WING,
 } from "../shared/tuning.js";
 import { cleanInput, createFlight, isBoosting, stepFlight } from "../shared/flight.js";
 import { angleTo, gunDirection, pickAssist } from "../shared/combat.js";
-import { baseDistance, CORAL_ISLES, crossesGate } from "../shared/map.js";
+import { JETS, kitOf, POWERS } from "../shared/jets.js";
+import { BOSS, BOSS_PARTS, bossAt, bossHealth, bossId, bossPart, bossPartAt, CORE, hitsBoss, isBossRound } from "../shared/boss.js";
+import { baseDistance, crossesGate } from "../shared/map.js";
+import { getMap, mapOfRound } from "../shared/maps.js";
 import { clamp, forward, lerp, pitchOf, wrapAngle, yawOf } from "../shared/math.js";
 import { createBrain, createWingBrain, safeInput, thinkBot, BOT_NAMES, type Brain } from "./bots.js";
 
@@ -15,21 +19,38 @@ import { createBrain, createWingBrain, safeInput, thinkBot, BOT_NAMES, type Brai
 export interface Vec { x: number; y: number; z: number }
 export interface Input { seq: number; aimYaw: number; aimPitch: number; throttle: number; roll: number; buttons: number; view: number }
 export type Flight = ReturnType<typeof createFlight>;
-export type Weapon = "guns" | "missile" | "crash" | "aa";
+export type Kit = ReturnType<typeof kitOf>;
+export type Weapon = "guns" | "missile" | "crash" | "aa" | "boss";
 
 export interface Pilot {
   id: string;
   name: string;
+  account: string; // Bloxity user id once verified, "" = none
   bot: Brain | null;
   leader: string; // a duplicate: whose. Empty for players and bots
   slot: number; // a duplicate: 0 or 1
   maxHp: number;
+  jet: string; // id in shared/jets.js
+  kit: Kit; // what it can do
+  nextKit: { jet: string; kit: Kit } | null; // chosen in the hangar, from the next take-off on
   touch: boolean;
   base: number; // index in map.bases. Also the team: a pilot and their duplicates share it
   s: Flight;
   hp: number;
   alive: boolean;
   respawnIn: number; // s
+  manual: boolean; // comes back only when the player asks to (their death screen)
+  asked: boolean; // they did
+  bossDamage: number; // to the airship this round
+  flown: number; // s in the air this round
+  roundCash: number; // cash when the round began
+  revives: number; // used since the last ordinary respawn
+  revive: boolean; // a video was watched for one: used at once, or for the next time down
+  fell: { x: number; y: number; z: number; yaw: number; streak: number } | null;
+  untouched: boolean; // not down once this round, and here from its start
+  novice: number; // s in the air people cannot hurt them yet
+  holdAsked: boolean; // an ad covers their screen
+  holding: number; // s of HOLD left
   protect: number; // s of spawn protection left
   missiles: number;
   reloads: number[]; // s left per missing missile, one entry each
@@ -40,7 +61,7 @@ export interface Pilot {
   lockLost: number; // s the target has been out of the cone
   score: number;
   cash: number;
-  paidBy: Map<string, number[]>; // person -> ticks they paid out at (CASH.repeat)
+  paidBy: Map<string, number[]>; // person (account, or else pilot id) -> ticks they paid out at (CASH.repeat)
   kills: number;
   deaths: number;
   streak: number;
@@ -83,7 +104,6 @@ const QUEUE_MAX = 45;
 const STARVE_TICKS = 8; // ~250 ms without input before the server flies on by itself
 const SPAWN_WAIT = 15; // extra ticks at the start of a life
 const AUTOPILOT_TICKS = 30; // after this long it flies safely instead of repeating the last input
-const map = CORAL_ISLES;
 const idleInput = (): Input => ({ seq: 0, aimYaw: 0, aimPitch: 0, throttle: 0, roll: 0, buttons: 0, view: 0 });
 
 type TargetKind = keyof typeof TARGET_KINDS;
@@ -98,24 +118,43 @@ export class SkySim {
   pilots = new Map<string, Pilot>();
   missiles = new Map<string, Missile>();
   // Balloons, tanks, cargo (map.targets): health left, and the tick a destroyed one is back.
-  targets: { health: number; back: number }[] = map.targets.map((t: Target) => ({ health: TARGET_KINDS[t.kind as TargetKind].health, back: 0 }));
+  targets: { health: number; back: number }[] = [];
   events: SimEvent[] = [];
-  readonly map = map;
+  map = getMap(0);
+  // What a Bloxity event has changed (events.ts).
+  knobs = { moveSpeed: 1, missileReload: 1, bossChance: 1 };
   private nextId = 1;
+  // Rounds: the room switches them on. `left` s of play, or of results when `over`.
+  rounds = false;
+  round = 1;
+  over = false;
+  left: number = ROUND.play;
+  // The airship while its round lasts. shots: who hit each part; count: players it was made for.
+  boss: { hp: number[]; max: number[]; shots: Set<string>[]; at: { x: number; y: number; z: number; yaw: number }; down: boolean; parts: Pilot[] } | null = null;
+  // account -> its paidBy, kept when they leave: coming back does not make old opponents pay in full again.
+  private ledgers = new Map<string, Map<string, number[]>>();
 
   private fill: number;
 
   constructor(fill = FILL_PILOTS, readonly random: () => number = Math.random, private wings: number = WING.count) {
     this.fill = Math.min(fill, BASE.count); // a bot needs a base too
+    this.useMap(0);
+  }
+
+  // Everybody has to spawn after this.
+  useMap(i: number) {
+    this.map = getMap(i);
+    this.targets = this.map.targets.map((t: Target) => ({ health: TARGET_KINDS[t.kind as TargetKind].health, back: 0 }));
   }
 
   // --- Joining and leaving --------------------------------------------------------
-  addPilot(id: string, name: string, opts: { bot?: boolean; touch?: boolean; leader?: Pilot; slot?: number } = {}): Pilot {
+  addPilot(id: string, name: string, opts: { bot?: boolean; touch?: boolean; manual?: boolean; leader?: Pilot; slot?: number } = {}): Pilot {
     const { leader } = opts;
     if (!opts.bot && !leader && this.players.length >= BASE.count) this.dropBots(1); // its base goes to the player
     const p: Pilot = {
-      id, name, base: leader ? leader.base : this.freeBase(), leader: leader?.id ?? "", slot: opts.slot ?? 0, bot: leader ? createWingBrain(this.random) : opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
-      s: createFlight(), hp: 0, maxHp: leader ? WING.health : HEALTH.max, alive: false, respawnIn: 0, protect: 0,
+      id, name, account: "", base: leader ? leader.base : this.freeBase(), leader: leader?.id ?? "", slot: opts.slot ?? 0, bot: leader ? createWingBrain(this.random) : opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
+      s: createFlight(), hp: 0, maxHp: leader ? WING.health : HEALTH.max, jet: "sparrow", kit: leader ? { ...kitOf("sparrow"), power: "" } : kitOf("sparrow"), nextKit: null, alive: false, respawnIn: 0, protect: 0,
+      manual: !!opts.manual, asked: false, bossDamage: 0, flown: 0, roundCash: 0, novice: 0, revives: 0, revive: false, fell: null, untouched: this.left > ROUND.play - 20, holdAsked: false, holding: 0,
       missiles: MISSILE.carried, reloads: [], flareIn: 0, immune: 0,
       lockId: "", lockT: 0, lockLost: 0,
       score: 0, cash: 0, paidBy: new Map(), kills: 0, deaths: 0, streak: 0, deathsInARow: 0,
@@ -149,6 +188,62 @@ export class SkySim {
     if (!p.bot) this.balanceBots();
   }
 
+  // Bloxity has confirmed who a player is (account "" = nobody). Their duplicates have the same name.
+  identify(id: string, account: string, name: string) {
+    const p = this.pilots.get(id);
+    if (!p) return;
+    for (const o of this.pilots.values()) if (o === p || o.leader === id) o.name = name;
+    if (p.account === account) return;
+    if (account && !p.account) {
+      // Whoever they already paid as a nobody remembers them by the new key.
+      for (const o of this.pilots.values()) {
+        for (const end of ["", "/"]) {
+          const times = o.paidBy.get(id + end);
+          if (!times) continue;
+          o.paidBy.delete(id + end);
+          o.paidBy.set(account + end, [...(o.paidBy.get(account + end) ?? []), ...times]);
+        }
+      }
+    }
+    const mine = new Map(p.account ? [] : p.paidBy);
+    p.account = account;
+    p.paidBy = mine;
+    if (!account) return;
+    for (const [k, ledger] of this.ledgers) {
+      if ([...ledger.values()].every((times) => !times.some((t) => this.recent(t)))) this.ledgers.delete(k);
+    }
+    for (const [who, times] of this.ledgers.get(account) ?? []) mine.set(who, [...times, ...(mine.get(who) ?? [])]);
+    this.ledgers.set(account, mine);
+  }
+
+  // Another jet or better parts: at once while parked or down, else after the next landing.
+  equip(id: string, jet: string, up: Record<string, number>) {
+    const p = this.pilots.get(id);
+    if (!p) return;
+    p.nextKit = { jet, kit: kitOf(jet, up) };
+    if (!p.alive || p.s.ground === GROUND.PARKED) this.refit(p);
+  }
+  private refit(p: Pilot) {
+    if (p.nextKit) {
+      p.jet = p.nextKit.jet;
+      p.kit = p.nextKit.kit;
+      p.nextKit = null;
+      p.maxHp = p.kit.hp;
+      if (p.alive) this.service(p);
+    }
+    this.tune(p);
+  }
+  private tune(p: Pilot) {
+    p.s.kSpeed = p.kit.speed;
+    p.s.kTurn = p.kit.turn;
+    p.s.kTank = p.kit.tank;
+    p.s.kMove = this.knobs.moveSpeed;
+  }
+
+  private recent(tick: number) {
+    return (this.tick - tick) * STEP < CASH.repeatWindow;
+  }
+
   // Everybody but the duplicates.
   get players() {
     return [...this.pilots.values()].filter((p) => !p.leader);
@@ -160,7 +255,7 @@ export class SkySim {
   }
 
   // Who gets the credit for what this pilot does.
-  boss(p: Pilot) {
+  leaderOf(p: Pilot) {
     return p.leader ? this.pilots.get(p.leader) : p;
   }
 
@@ -186,7 +281,8 @@ export class SkySim {
     for (let n = have; n < want; n++) {
       const used = new Set([...this.pilots.values()].map((p) => p.name));
       const free = BOT_NAMES.filter((b) => !used.has(b));
-      this.addPilot(`bot-${this.nextId++}`, free[Math.floor(this.random() * free.length)], { bot: true });
+      const bot = this.addPilot(`bot-${this.nextId++}`, free[Math.floor(this.random() * free.length)], { bot: true });
+      if (this.rounds) this.equip(bot.id, JETS[Math.floor(this.random() * 6)].id, {}); // so newcomers see them all
     }
   }
 
@@ -214,6 +310,8 @@ export class SkySim {
   // --- The step ------------------------------------------------------------------------
   step() {
     this.tick++;
+    if (this.boss) this.stepBoss();
+    if (this.rounds && (this.left -= STEP) <= 0) this.over ? this.startRound() : this.endRound();
     for (const p of this.pilots.values()) {
       if (p.bot) {
         if (p.alive) this.fly(p, thinkBot(this, p) as Input);
@@ -221,7 +319,7 @@ export class SkySim {
       this.recover(p);
     }
     this.targets.forEach((t, i) => {
-      if (t.health <= 0 && this.tick >= t.back) t.health = TARGET_KINDS[map.targets[i].kind as TargetKind].health;
+      if (t.health <= 0 && this.tick >= t.back) t.health = TARGET_KINDS[this.map.targets[i].kind as TargetKind].health;
     });
     this.stepMissiles();
     if (this.tick % AA.every === 0) this.fireBaseGuns();
@@ -234,7 +332,186 @@ export class SkySim {
     }
   }
 
+  // --- Rounds ---------------------------------------------------------------------------
+  // What points count: double in the Final Rush.
+  get worth() {
+    return this.rounds && !this.over && this.left <= ROUND.rush ? 2 : 1;
+  }
+
+  // --- The airship ------------------------------------------------------------------------
+  startBoss() {
+    const max = BOSS_PARTS.map((_, i) => bossHealth(i, this.humans));
+    const at = bossAt(this.time, { x: 0, y: 0, z: 0, yaw: 0 });
+    // To bots, locks and missiles each part looks like a jet that nobody flies.
+    const parts = BOSS_PARTS.map((_, i) => ({ id: bossId(i), base: -1, leader: "", bot: createBrain(this.random), protect: 0, immune: 0, alive: true, kit: kitOf(""), s: { ...createFlight(), speed: BOSS.speed } }) as unknown as Pilot);
+    this.boss = { hp: [...max], max, shots: max.map(() => new Set()), at, down: false, parts };
+    this.stepBoss();
+  }
+  // Can part i be hurt now?
+  bossOpen(i: number) {
+    const b = this.boss;
+    return !!b && !b.down && !this.over && b.hp[i] > 0 && (i !== CORE || b.hp.every((h, k) => k === CORE || h <= 0));
+  }
+  // Whoever has this id: a pilot, or a part of the airship.
+  quarry(id: string): Pilot | undefined {
+    return this.pilots.get(id) ?? this.boss?.parts[bossPart(id)];
+  }
+  // Everybody somebody could shoot at now.
+  private quarries(): Iterable<Pilot> {
+    return this.boss ? this.boss.parts : this.pilots.values();
+  }
+  hitsBoss(x: number, y: number, z: number, r: number) {
+    return !!this.boss && !this.boss.down && hitsBoss(this.boss.at, x, y, z, r);
+  }
+
+  private stepBoss() {
+    const b = this.boss;
+    bossAt(this.time, b.at);
+    b.parts.forEach((p, i) => {
+      bossPartAt(i, b.at, p.s);
+      p.s.yaw = b.at.yaw;
+      p.alive = this.bossOpen(i);
+    });
+    BOSS_PARTS.forEach((part, i) => {
+      if (part.kind !== "turret" || !this.bossOpen(i) || (this.tick + i * 3) % BOSS.shot) return;
+      const from = b.parts[i].s;
+      const near: { p: Pilot; d: number }[] = [];
+      for (const p of this.pilots.values()) {
+        const d = Math.hypot(p.s.x - from.x, p.s.y - from.y, p.s.z - from.z);
+        if (p.alive && p.protect <= 0 && d < BOSS.range && !this.safe(p)) near.push({ p, d });
+      }
+      if (!near.length) return;
+      const { p, d } = near[Math.floor(this.random() * near.length)];
+      if (this.random() < BOSS.aim * (1 - (0.7 * d) / BOSS.range) && this.map.clear(from, p.s)) this.hurt(p, undefined, BOSS.damage, "boss");
+    });
+  }
+
+  private hitBoss(i: number, shooter: Pilot, amount: number, weapon: Weapon) {
+    if (!this.bossOpen(i)) return;
+    const b = this.boss;
+    const by = this.leaderOf(shooter);
+    const dealt = Math.min(amount, b.hp[i]);
+    b.hp[i] -= dealt;
+    b.shots[i].add(by.id);
+    by.bossDamage += dealt;
+    by.score += dealt * BOSS.points * this.worth;
+    shooter.lastHitId = bossId(i);
+    shooter.lastHitAt = this.tick;
+    if (!shooter.leader) this.events.push({ type: "hit", to: by.id, data: { id: bossId(i), amount, weapon } });
+    if (b.hp[i] > 0) return;
+    for (const p of this.pilots.values()) if (p.lockId === bossId(i)) this.dropLock(p);
+    const last = i === CORE;
+    by.score += (last ? BOSS.finalPoints : BOSS.partPoints) * this.worth;
+    if (!last) for (const id of b.shots[i]) this.earnBoss(id, CASH.bossPart, "part");
+    this.events.push({ type: "part", data: { i, by: by.id } });
+    if (!last) return;
+    b.down = true;
+    // A share: at least 2% of all the damage there was to do.
+    const share = b.max.reduce((n, h) => n + h, 0) * 0.02;
+    for (const p of this.players) if (p.bossDamage >= share) this.earnBoss(p.id, CASH.boss, "boss");
+    this.earnBoss(by.id, CASH.bossFinal, "final");
+    this.left = Math.min(this.left, BOSS.ending);
+  }
+  private earnBoss(id: string, amount: number, kind: string) {
+    const p = this.pilots.get(id);
+    if (p && !p.bot) this.reward(p, amount, kind);
+  }
+
+  private endRound() {
+    const rows = this.players.sort((a, b) => b.score - a.score || a.deaths - b.deaths);
+    this.over = true;
+    this.left = ROUND.results;
+    this.missiles.clear();
+    for (const p of rows) {
+      if (p.bot || p.flown < ROUND.minFlown) continue;
+      this.reward(p, CASH.round, "round");
+      if (p === rows[0] && p.score > 0) this.reward(p, CASH.win, "win");
+    }
+    this.events.push({ type: "results", data: { boss: this.boss ? (this.boss.down ? "down" : "away") : "", rows: rows.map((p) => ({ id: p.id, name: p.name, bot: !!p.bot, score: p.score, kills: p.kills, deaths: p.deaths })) } });
+    for (const p of rows) p.score = Math.round(p.score);
+    for (const p of rows) if (!p.bot) this.events.push({ type: "earned", to: p.id, data: { place: rows.indexOf(p) + 1, score: p.score, cash: p.cash - p.roundCash, idle: p.flown < ROUND.minFlown } });
+  }
+
+  // Everybody starts on their own runway with a clean sheet.
+  private startRound() {
+    this.over = false;
+    this.round++;
+    this.left = ROUND.play;
+    this.boss = null;
+    this.useMap(mapOfRound(this.round));
+    if (isBossRound(this.round, this.knobs.bossChance)) this.startBoss();
+    for (const p of this.pilots.values()) {
+      p.bossDamage = 0;
+      p.score = p.kills = p.deaths = p.streak = p.deathsInARow = p.flown = 0;
+      p.roundCash = p.cash;
+      p.untouched = true;
+      p.revives = 0;
+      p.gates.clear();
+      p.nemesis = "";
+      this.spawn(p);
+    }
+    this.events.push({ type: "round", data: { no: this.round, boss: !!this.boss } });
+  }
+
+  private reward(p: Pilot, amount: number, kind: string) {
+    p.cash += amount;
+    this.events.push({ type: "cash", to: p.id, data: { amount, kind, repeat: 0 } });
+  }
+
+  // A watched video: back in the air close to where it happened, with the streak.
+  private lift(p: Pilot) {
+    const { fell, revives } = p;
+    this.spawn(p);
+    p.revive = false;
+    p.revives = revives + 1;
+    p.streak = fell.streak;
+    const x = clamp(fell.x, -ARENA.release * 0.7, ARENA.release * 0.7);
+    const z = clamp(fell.z, -ARENA.release * 0.7, ARENA.release * 0.7);
+    let y = Math.max(fell.y, 120) + 60;
+    while (y < 900 && this.map.hits(x, y, z, 60, this.time)) y += 40;
+    p.s = createFlight(x, y, z, fell.yaw, 0, GROUND.AIR, p.base);
+    this.tune(p);
+    p.protect = PROTECT.spawn;
+  }
+
+  welcome(id: string) {
+    const p = this.pilots.get(id);
+    if (p) p.novice = NOVICE;
+  }
+
+  // The Respawn button: works once the wait is over.
+  askRespawn(id: string) {
+    const p = this.pilots.get(id);
+    if (p && !p.alive) p.asked = true;
+  }
+
+  // "Reset Character" of the portal: home at once. No way out of a lost fight: the attacker still gets it.
+  reset(id: string) {
+    const p = this.pilots.get(id);
+    if (!p || this.over || (p.alive && p.s.ground)) return;
+    const by = p.alive && this.recentAttacker(p);
+    if (by) this.takeDown(p, by, "crash");
+    this.spawn(p);
+  }
+
+  // An ad covers this player's screen, or no longer does. recover() decides when they are really held.
+  hold(id: string, on: boolean) {
+    const p = this.pilots.get(id);
+    if (!p) return;
+    p.holdAsked = on;
+    if (!on && p.holding > 0) this.release(p);
+  }
+  private release(p: Pilot) {
+    p.holding = 0;
+    p.holdAsked = false;
+    p.protect = Math.max(p.protect, PROTECT.spawn);
+  }
+
   private consume(p: Pilot) {
+    if (p.holding > 0) {
+      p.queue.length = 0;
+      p.starved = AUTOPILOT_TICKS + 1;
+    }
     p.tokens = Math.min(p.tokens + 1, 12);
     if (!p.queue.length) {
       p.starved = p.alive ? p.starved + 1 : 0;
@@ -265,12 +542,21 @@ export class SkySim {
     // Nobody shoots out of the safety of their base. The client leaves the button out the same way.
     if (this.safe(p) && input.buttons & BTN.FIRE) input = { ...input, buttons: input.buttons & ~BTN.FIRE };
     const from = { x: s.x, y: s.y, z: s.z };
+    const wasRolling = s.rollT > 0;
     const shot = stepFlight(s, input);
     p.boosting = isBoosting(s, input);
     p.firing = !!(input.buttons & BTN.FIRE) && !s.hot && !s.auto && !s.ground;
     const pressed = input.buttons & ~p.buttons;
     p.buttons = input.buttons;
-    if (landing && s.ground === GROUND.PARKED) this.service(p);
+    if (landing && s.ground === GROUND.PARKED) {
+      this.service(p);
+      this.refit(p);
+    }
+    if (p.kit.power === "slip" && s.rollT > 0 && !wasRolling) this.shake(p);
+    if (!s.ground && p.starved <= AUTOPILOT_TICKS) {
+      p.flown += STEP;
+      p.novice = Math.max(0, p.novice - STEP);
+    }
     if (s.ground) return; // on the runway: no weapons, and nothing to crash into
     if (shot) {
       p.protect = 0;
@@ -279,7 +565,7 @@ export class SkySim {
     if (pressed & BTN.MISSILE) this.fireMissile(p);
     if (pressed & BTN.FLARE) this.fireFlares(p);
     if (!p.alive) return;
-    if (this.map.hits(s.x, s.y, s.z, JET_RADIUS, this.time)) {
+    if (this.map.hits(s.x, s.y, s.z, JET_RADIUS, this.time) || this.hitsBoss(s.x, s.y, s.z, JET_RADIUS)) {
       this.takeDown(p, this.recentAttacker(p), "crash");
       return;
     }
@@ -294,13 +580,13 @@ export class SkySim {
   // --- Home bases -----------------------------------------------------------------------
   // At home, and on the way in: out of everybody's reach, guns off.
   safe(p: Pilot) {
-    return p.alive && (p.s.ground > 0 || baseDistance(this.map.bases[p.base], p.s) < AA.range);
+    return p.alive && p.base >= 0 && (p.s.ground > 0 || baseDistance(this.map.bases[p.base], p.s) < AA.range);
   }
 
   // Landed: as good as new.
   private service(p: Pilot) {
     p.hp = p.maxHp;
-    p.missiles = MISSILE.carried;
+    p.missiles = p.kit.missiles;
     p.reloads = [];
     p.flareIn = 0;
     p.protect = PROTECT.spawn;
@@ -309,6 +595,7 @@ export class SkySim {
 
   // One burst at every stranger in range of an owned base. Flares do not help.
   private fireBaseGuns() {
+    if (this.over) return;
     for (const owner of this.players) {
       const base = this.map.bases[owner.base];
       for (const v of this.pilots.values()) {
@@ -329,14 +616,28 @@ export class SkySim {
   private recover(p: Pilot) {
     if (!p.alive) {
       p.respawnIn -= STEP;
-      if (p.respawnIn <= 0) this.spawn(p);
+      if (p.revive && !this.over && p.fell) {
+        this.lift(p);
+        return;
+      }
+      if (p.respawnIn <= 0 && !this.over && (!p.manual || p.asked)) this.spawn(p);
       return;
     }
+    if (p.holding > 0) {
+      p.protect = Math.max(p.protect, 1);
+      if ((p.holding -= STEP) <= 0) this.release(p);
+    } else if (p.holdAsked && (this.tick - Math.max(p.lastHurtAt, p.lastHitAt)) * STEP >= HOLD.quiet) p.holding = HOLD.max;
     if (!this.safe(p)) p.protect = Math.max(0, p.protect - STEP);
     p.flareIn = Math.max(0, p.flareIn - STEP);
     p.immune = Math.max(0, p.immune - STEP);
     p.closeIn = Math.max(0, p.closeIn - STEP);
-    if ((this.tick - p.lastHurtAt) * STEP >= HEALTH.regenDelay) p.hp = Math.min(p.maxHp, p.hp + HEALTH.regen * STEP);
+    if ((this.tick - p.lastHurtAt) * STEP >= HEALTH.regenDelay - (p.kit.power === "repair" ? POWERS.repair : 0)) p.hp = Math.min(p.maxHp, p.hp + HEALTH.regen * STEP);
+    if (p.kit.power === "mend" && !p.s.ground) {
+      for (const o of this.pilots.values()) {
+        if (o === p || !o.alive || !this.allies(o, p) || o.hp >= o.maxHp || Math.hypot(o.s.x - p.s.x, o.s.y - p.s.y, o.s.z - p.s.z) > POWERS.mend.range) continue;
+        o.hp = Math.min(o.maxHp, o.hp + POWERS.mend.hp * STEP);
+      }
+    }
     for (let i = p.reloads.length - 1; i >= 0; i--) {
       p.reloads[i] -= STEP;
       if (p.reloads[i] <= 0) {
@@ -352,10 +653,14 @@ export class SkySim {
     const base = this.map.bases[p.base];
     const at = p.leader ? base.pads[p.slot] : base.park;
     p.s = createFlight(at.x, at.y, at.z, at.yaw, 0, GROUND.PARKED, p.base);
+    p.alive = false;
+    this.refit(p);
     p.hp = p.maxHp;
     p.alive = true;
+    p.asked = false;
+    p.revives = 0;
     p.protect = p.deathsInARow >= 2 ? PROTECT.comeback : PROTECT.spawn;
-    p.missiles = p.leader ? 0 : MISSILE.carried;
+    p.missiles = p.leader ? 0 : p.kit.missiles;
     p.reloads = [];
     p.flareIn = 0;
     p.immune = 0;
@@ -403,13 +708,14 @@ export class SkySim {
     const view = p.bot ? this.tick : clamp(input.view, this.tick - REWIND_TICKS, this.tick);
     const targets: (Vec & { p: Pilot })[] = [];
     for (const o of this.pilots.values()) {
-      if (this.allies(o, p) || !o.alive || o.protect > 0 || this.safe(o)) continue;
+      if (this.boss || this.allies(o, p) || !o.alive || o.protect > 0 || this.safe(o)) continue;
       targets.push({ ...this.positionAt(o, view), p: o });
     }
     const cone = p.bot ? ASSIST.desktop : p.touch ? ASSIST.touch : ASSIST.desktop;
     // People can also shoot at the scenery. Jets always come first for the aim assist.
-    const things = p.bot ? [] : (map.targets as Target[]).filter((t) => this.targets[t.index].health > 0).map((t) => ({ ...targetAt(t, this.time, { x: 0, y: 0, z: 0 }), t }));
-    const aimed = pickAssist(s, dir, targets, cone, GUN.range) ?? pickAssist(s, dir, things, cone, GUN.range);
+    const things = p.bot ? [] : (this.map.targets as Target[]).filter((t) => this.targets[t.index].health > 0).map((t) => ({ ...targetAt(t, this.time, { x: 0, y: 0, z: 0 }), t }));
+    const parts = (this.boss?.parts ?? []).flatMap((o, i) => (o.alive ? [{ x: o.s.x, y: o.s.y, z: o.s.z, i }] : []));
+    const aimed = pickAssist(s, dir, parts, cone, GUN.range) ?? pickAssist(s, dir, targets, cone, GUN.range) ?? pickAssist(s, dir, things, cone, GUN.range);
     if (aimed) {
       const len = Math.hypot(aimed.x - s.x, aimed.y - s.y, aimed.z - s.z);
       dir.x = (aimed.x - s.x) / len;
@@ -443,22 +749,45 @@ export class SkySim {
       thing = o.t.index;
       hitAt = o;
     }
-    if (thing >= 0) {
+    let part = -1;
+    for (const o of parts) {
+      const x = o.x - s.x, y = o.y - s.y, z = o.z - s.z;
+      const along = x * dir.x + y * dir.y + z * dir.z;
+      if (along <= 0 || along > nearest || Math.hypot(x - dir.x * along, y - dir.y * along, z - dir.z * along) > BOSS_PARTS[o.i].r) continue;
+      nearest = along;
+      part = o.i;
+      hitAt = o;
+    }
+    if (part >= 0) {
+      if (this.map.clear(s, hitAt)) this.hitBoss(part, p, GUN.damage * p.kit.gun, "guns");
+    } else if (thing >= 0) {
       if (this.map.clear(s, hitAt)) this.hitTarget(thing, p);
-    } else if (hit && this.map.clear(s, hitAt)) this.hurt(hit, p, GUN.damage, "guns");
+    } else if (hit && this.map.clear(s, hitAt)) this.hurt(hit, p, GUN.damage * p.kit.gun, "guns");
   }
 
   private hitTarget(i: number, by: Pilot) {
+    if (this.over) return;
     const t = this.targets[i];
     t.health -= GUN.damage;
     this.events.push({ type: "hit", to: by.id, data: { id: "", amount: GUN.damage, weapon: "guns", target: i } });
     if (t.health > 0) return;
     t.back = this.tick + Math.round(TARGET_RESPAWN / STEP);
-    const kind = TARGET_KINDS[map.targets[i].kind as TargetKind];
-    by.score += kind.points;
+    const kind = TARGET_KINDS[this.map.targets[i].kind as TargetKind];
+    by.score += kind.points * this.worth;
     by.cash += kind.cash;
     this.events.push({ type: "pop", data: { i, by: by.id } });
-    this.events.push({ type: "cash", to: by.id, data: { amount: kind.cash, kind: map.targets[i].kind, repeat: 0 } });
+    this.events.push({ type: "cash", to: by.id, data: { amount: kind.cash, kind: this.map.targets[i].kind, repeat: 0 } });
+  }
+
+  // How many times the usual a lock on the present target takes.
+  private lockSlow(p: Pilot) {
+    return (p.kit.power === "eye" ? POWERS.eye : 1) * (this.quarry(p.lockId)?.kit.power === "veil" ? POWERS.veil : 1);
+  }
+
+  // Everything that follows this jet loses it.
+  private shake(p: Pilot) {
+    for (const m of this.missiles.values()) if (m.target === p.id) m.target = "";
+    for (const o of this.pilots.values()) if (o.lockId === p.id) this.dropLock(o);
   }
 
   // --- Missiles and flares ---------------------------------------------------------------------
@@ -469,7 +798,7 @@ export class SkySim {
   }
 
   canLock(p: Pilot, o: Pilot, dir: Vec): boolean {
-    if (!o || this.allies(o, p) || !o.alive || o.protect > 0 || o.immune > 0 || this.safe(o)) return false;
+    if (!o || (this.boss && o.base >= 0) || this.allies(o, p) || !o.alive || o.protect > 0 || o.immune > 0 || this.safe(o)) return false;
     if (Math.hypot(o.s.x - p.s.x, o.s.y - p.s.y, o.s.z - p.s.z) > MISSILE.lockRange) return false;
     if (angleTo(p.s, dir, o.s) > MISSILE.lockCone) return false;
     return this.map.clear(p.s, o.s) && !this.map.cloudBetween(p.s, o.s);
@@ -479,9 +808,9 @@ export class SkySim {
     if (p.missiles < 1 || p.s.auto || this.safe(p)) return this.dropLock(p);
     const dir = gunDirection(p.s, p.input.aimYaw, p.input.aimPitch, { x: 0, y: 0, z: 0 });
     if (p.lockId) {
-      const o = this.pilots.get(p.lockId);
+      const o = this.quarry(p.lockId);
       if (this.canLock(p, o, dir)) {
-        p.lockT = Math.min(MISSILE.lockTime, p.lockT + STEP);
+        p.lockT = Math.min(MISSILE.lockTime, p.lockT + STEP / this.lockSlow(p));
         p.lockLost = 0;
         return;
       }
@@ -490,7 +819,7 @@ export class SkySim {
       this.dropLock(p);
     }
     let best = Infinity;
-    for (const o of this.pilots.values()) {
+    for (const o of this.quarries()) {
       if (!o.alive || o === p) continue;
       const a = angleTo(p.s, dir, o.s);
       if (a < best && a <= MISSILE.lockCone && this.canLock(p, o, dir)) {
@@ -503,7 +832,7 @@ export class SkySim {
   private fireMissile(p: Pilot) {
     if (p.missiles < 1 || p.lockT < MISSILE.lockTime - 1e-6 || p.s.auto || this.safe(p)) return;
     p.missiles--;
-    p.reloads.push(MISSILE.reload);
+    p.reloads.push(MISSILE.reload * p.kit.reload * this.knobs.missileReload);
     p.protect = 0;
     const s = p.s;
     const d = forward(s.yaw, s.pitch, { x: 0, y: 0, z: 0 });
@@ -527,7 +856,7 @@ export class SkySim {
   private stepMissiles() {
     const d = { x: 0, y: 0, z: 0 };
     for (const m of this.missiles.values()) {
-      const target = m.target ? this.pilots.get(m.target) : undefined;
+      const target = m.target ? this.quarry(m.target) : undefined;
       if (target && target.alive && !this.map.inCloud(target.s) && !this.safe(target)) {
         const t = target.s;
         const dist = Math.hypot(t.x - m.x, t.y - m.y, t.z - m.z);
@@ -553,17 +882,22 @@ export class SkySim {
       m.life -= STEP;
 
       let boom = m.life <= 0 || m.y < 0 || this.map.hits(m.x, m.y, m.z, 1, this.time);
-      for (const o of this.pilots.values()) {
-        // Only the locked jet: a stray missile never surprises a bystander.
-        if (!o.alive || o.id !== m.target) continue;
+      // Only what was locked: a stray missile never surprises a bystander.
+      for (const o of [this.quarry(m.target)]) {
+        if (!o?.alive) continue;
         // Closest point of this step's path to the jet (a missile covers ~10 m per step).
         const L = MISSILE.speed * STEP;
         const along = clamp((o.s.x - from.x) * d.x + (o.s.y - from.y) * d.y + (o.s.z - from.z) * d.z, 0, L);
         const miss = Math.hypot(o.s.x - from.x - d.x * along, o.s.y - from.y - d.y * along, o.s.z - from.z - d.z * along);
-        if (miss > MISSILE.fuse) continue;
+        const part = bossPart(o.id);
+        if (miss > (part >= 0 ? BOSS_PARTS[part].r : MISSILE.fuse)) continue;
         boom = true;
         const owner = this.pilots.get(m.owner);
-        this.hurt(o, owner, MISSILE.damage, "missile");
+        if (part >= 0) {
+          if (owner) this.hitBoss(part, owner, MISSILE.damage, "missile");
+          break;
+        }
+        this.hurt(o, owner, MISSILE.damage * (o.kit.power === "plate" ? POWERS.plate : 1), "missile");
         break;
       }
       if (boom) {
@@ -575,7 +909,12 @@ export class SkySim {
 
   // --- Damage and takedowns ------------------------------------------------------------------------
   hurt(v: Pilot, by: Pilot | undefined, amount: number, weapon: Weapon) {
-    if (!v.alive || v.protect > 0 || this.safe(v) || (by && this.allies(by, v))) return;
+    if (this.over || (this.boss && by) || !v.alive || v.protect > 0 || this.safe(v) || (by && this.allies(by, v))) return;
+    const person = by && this.leaderOf(by);
+    if (person && !person.bot) {
+      if (this.leaderOf(v)?.novice > 0) return;
+      if (!this.leaderOf(v)?.bot) person.novice = 0;
+    }
     v.hp -= amount;
     v.lastHurtAt = this.tick;
     if (by) {
@@ -594,15 +933,17 @@ export class SkySim {
 
   // Money for bringing v down, or for helping.
   private pay(to: Pilot, v: Pilot, kind: "takedown" | "assist", byWing = false) {
-    const owner = this.boss(v);
+    const owner = this.leaderOf(v);
     let amount: number = kind === "assist" ? CASH.assist : v.leader ? CASH.wingTakedown : v.bot ? CASH.botTakedown : CASH.takedown;
     if (byWing) amount *= CASH.wingShare;
     let repeat = 0;
     if (owner && !owner.bot) {
       // A person's two duplicates count together, apart from the person.
-      const key = v.leader ? `${owner.id}/` : owner.id;
-      const times = (to.paidBy.get(key) ?? []).filter((t) => (this.tick - t) * STEP < CASH.repeatWindow);
-      repeat = times.length;
+      const person = owner.account || owner.id;
+      const key = v.leader ? `${person}/` : person;
+      const times = (to.paidBy.get(key) ?? []).filter((t) => this.recent(t));
+      // The same account in two tabs pays itself nothing.
+      repeat = to.account && to.account === owner.account ? CASH.repeat.length : times.length;
       amount *= CASH.repeat[repeat] ?? 0;
       if (amount > 0) times.push(this.tick); // unpaid ones do not keep the wait going
       to.paidBy.set(key, times);
@@ -615,15 +956,17 @@ export class SkySim {
   // baseOf: whose base guns did it.
   takeDown(v: Pilot, by: Pilot | undefined, weapon: Weapon, baseOf = "") {
     if (!v.alive) return;
-    if (by === v) by = undefined;
+    if (by === v || this.over) by = undefined;
     // A duplicate's takedown pays its owner a share, or all of it when the owner had a real hand in it.
     let byWing = false;
     if (by?.leader) {
-      by = this.boss(by);
+      by = this.leaderOf(by);
       const own = by && v.damage.get(by.id);
       byWing = !own || own.amount < SCORE.assistDamage || (this.tick - own.at) * STEP > SCORE.assistWindow;
     }
     const wing = !!v.leader;
+    v.fell = { x: v.s.x, y: v.s.y, z: v.s.z, yaw: v.s.yaw, streak: v.streak };
+    v.untouched = false;
     v.alive = false;
     v.hp = 0;
     v.deaths++;
@@ -638,10 +981,10 @@ export class SkySim {
     let bounty = false;
     let streak = 0;
     if (by && wing) {
-      points = SCORE.wingTakedown * (byWing ? SCORE.wingShare : 1);
+      points = SCORE.wingTakedown * (byWing ? SCORE.wingShare : 1) * this.worth;
       by.score += points;
     } else if (by && byWing) {
-      points = (v.bot ? SCORE.botTakedown : SCORE.takedown) * SCORE.wingShare;
+      points = (v.bot ? SCORE.botTakedown : SCORE.takedown) * SCORE.wingShare * this.worth;
       by.score += points;
       by.kills++;
       v.nemesis = by.id;
@@ -654,6 +997,7 @@ export class SkySim {
         by.nemesis = "";
       }
       if (bounty) points += SCORE.bounty;
+      points *= this.worth;
       by.score += points;
       by.kills++;
       by.streak++;
@@ -662,11 +1006,20 @@ export class SkySim {
       v.nemesis = by.id;
     }
     if (by) this.pay(by, v, "takedown", byWing);
+    if (by && !byWing) {
+      if (by.kit.power === "rush") {
+        by.s.boost = 1;
+        by.s.boostLock = 0;
+      } else if (by.kit.power === "cool") {
+        by.s.heat = by.s.hot = 0;
+        if (by.reloads.length) by.reloads.sort((a, b) => a - b)[0] = 0;
+      }
+    }
     const assists: string[] = [];
     for (const [id, d] of v.damage) {
       const o = this.pilots.get(id);
-      if (wing || !o || o.leader || o === by || d.amount < SCORE.assistDamage || (this.tick - d.at) * STEP > SCORE.assistWindow) continue;
-      o.score += SCORE.assist;
+      if (wing || this.over || !o || o.leader || o === by || d.amount < SCORE.assistDamage || (this.tick - d.at) * STEP > SCORE.assistWindow) continue;
+      o.score += SCORE.assist * this.worth;
       this.pay(o, v, "assist");
       assists.push(id);
     }
@@ -682,6 +1035,8 @@ export class SkySim {
 
   // --- Bonuses ----------------------------------------------------------------------------------------
   private bonus(p: Pilot, kind: string, points: number, name = "") {
+    if (this.over) return;
+    points *= this.worth;
     p.score += points;
     this.events.push({ type: "bonus", to: p.id, data: { kind, points, name } });
   }

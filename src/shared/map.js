@@ -16,6 +16,7 @@ import { SHIP_KINDS, shipAt, SHIPS } from './ships.js'
 import { buildTargets } from './targets.js'
 
 const SEABED = -40
+const foot0 = (t) => smooth((t - 0.1) / 0.3) // where the beach ends
 export const GRID = { half: 2000, cell: 10 } // m: the baked square, and between two heights
 // Corners a, b, c, d in order around a square: is it folded along a-c (or along b-d)?
 export const splits = (a, b, c, d) => Math.abs(a - c) < Math.abs(b - d)
@@ -185,6 +186,11 @@ export function createMap(def) {
           const q = up / ledge
           const f = Math.floor(q)
           y += lerp(up, (f + smooth((q - f - 0.25) / 0.5)) * ledge, 0.7) + ridge * 14 * smooth((t - 0.15) / 0.2)
+        } else if (isl.kind === 'flat') y += foot0(t) * 2
+        else if (isl.kind === 'peak') {
+          // One steep summit, torn into sharp crests.
+          const up = Math.pow(smooth((t - 0.08) / 1.02), 1.35)
+          y += up * isl.h * (0.72 + n * 0.16) + smooth((t - 0.1) / 0.25) * (ridge - 0.2) * isl.h * (0.75 - up * 0.45)
         } else if (isl.kind === 'volcano') {
           const cone = Math.pow(smooth((t - 0.1) / 0.95), 1.25) * isl.h * (0.9 + n * 0.2)
           // Gullies run straight down the cone: noise over the direction, hardly changing with distance.

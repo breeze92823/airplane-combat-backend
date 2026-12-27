@@ -1,5 +1,8 @@
 // Server settings. Gameplay numbers are in shared/tuning.js.
 
+// The game on Bloxity (the client's GAME_SLUG): token checks are made for it.
+export const GAME_SLUG = "airplane-combat";
+
 // Players per room, one home base each (BASE.count in shared/tuning.js). deploy.yml reads this line and sends it as `roomSize`.
 export const ROOM_MAX_CLIENTS = 5;
 

@@ -1,6 +1,8 @@
 import cors from "cors";
 import { defineServer, defineRoom, monitor, playground, WebSocketTransport } from "colyseus";
 
+import { finishSaves } from "./bank.js";
+import { flushPlatform } from "./platform.js";
 import { SkyRoom } from "./rooms/SkyRoom.js";
 import { MAX_PAYLOAD_BYTES } from "./constants.js";
 
@@ -29,6 +31,11 @@ const server = defineServer({
       app.use("/", playground());
     }
   },
+});
+
+// Everybody has left their room by now; their last Cash may still be on its way to the database.
+server.onShutdown(async () => {
+  await Promise.all([finishSaves(), flushPlatform()]);
 });
 
 export default server;

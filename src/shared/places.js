@@ -30,6 +30,6 @@ export function buildPlaces(def, heightAt) {
       z = isl.z + cz * d
       yaw = yawOf(cx, cz)
     }
-    return { kind: p.kind, x, z, yaw, y0: p.kind === 'harbour' ? 0 : heightAt(x, z), parts: PLACE_PARTS[p.kind] }
+    return { kind: p.kind, x, z, yaw, y0: p.kind === 'harbour' ? 0 : heightAt(x, z), tone: p.tone ?? 0, parts: p.parts ?? PLACE_PARTS[p.kind] }
   })
 }

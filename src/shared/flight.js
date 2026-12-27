@@ -9,6 +9,7 @@ export const FLIGHT_FIELDS = [
   'x', 'y', 'z', 'yaw', 'pitch', 'yawRate', 'pitchRate', 'roll', 'speed',
   'boost', 'boostLock', 'rollT', 'rollDir', 'rollWait',
   'heat', 'hot', 'shotWait', 'auto', 'ground', 'home',
+  'kSpeed', 'kTurn', 'kTank', 'kMove',
 ]
 
 export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0, ground = GROUND.AIR, home = 0) {
@@ -21,6 +22,8 @@ export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0, ground =
     auto: 0, // 1 = outside the arena, the autopilot is turning back
     ground, // GROUND: standing on the runway, taking off, landing or flying
     home, // index of the own base
+    kMove: 1, // all speeds, times (an event may change it)
+    kSpeed: 1, kTurn: 1, kTank: 1, // this jet's boost speed, turn rate and boost tank, times the usual (jets.js)
   }
 }
 
@@ -166,8 +169,8 @@ export function stepFlight(s, input) {
   // Throttle and boost tank.
   let want = F.cruise
   if (isBoosting(s, input)) {
-    want = F.boost
-    s.boost -= STEP / F.boostSeconds
+    want = F.boost * s.kSpeed
+    s.boost -= STEP / (F.boostSeconds * s.kTank)
     if (s.boost <= 0) {
       s.boost = 0
       s.boostLock = 1
@@ -177,7 +180,7 @@ export function stepFlight(s, input) {
     s.boost = Math.min(1, s.boost + STEP / F.boostRefill)
     if (input.throttle <= 0 && s.boost >= F.boostRestart) s.boostLock = 0
   }
-  want -= Math.sin(s.pitch) * F.climbDrag
+  want = want * s.kMove - Math.sin(s.pitch) * F.climbDrag
   s.speed = want > s.speed ? Math.min(want, s.speed + F.accel * STEP) : Math.max(want, s.speed - F.decel * STEP)
 
   // Turn toward the aim: full rate far away, easing in close.
@@ -185,7 +188,7 @@ export function stepFlight(s, input) {
   const errYaw = wrapAngle(aimYaw - s.yaw) * cosP
   const errPitch = aimPitch - s.pitch
   const err = Math.hypot(errYaw, errPitch)
-  const top = turnRate(s.speed)
+  const top = turnRate(s.speed) * s.kTurn
   const k = err > 1e-6 ? Math.min(top, err * F.turnGain) / err : 0
   s.yawRate += (errYaw * k - s.yawRate) * F.turnEase
   s.pitchRate += (errPitch * k - s.pitchRate) * F.turnEase

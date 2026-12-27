@@ -225,6 +225,7 @@ describe("takedowns and score", () => {
 
   it("repairs 8 hp/s after 6 s without damage", () => {
     const { sim, a, b } = duel();
+    b.kit = { ...b.kit, power: "" }; // without the Sparrow's quicker repair
     sim.hurt(b, a, 50, "guns");
     for (let t = 0; t < seconds(6) - 2; t++) { send(sim, b); sim.step(); }
     assert.strictEqual(b.hp, 50);
