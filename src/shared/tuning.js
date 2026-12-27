@@ -30,8 +30,20 @@ export const FLIGHT = {
   rollSeconds: 0.62, // barrel roll
   rollCooldown: 0.9, // s after a roll ends
   rollDash: 75, // m/s peak sidestep
-  waterFloor: 5, // m: jets skim the sea, they never crash into it
   ceiling: 1000, // m
+}
+
+// The sea. A jet touches it with its belly, or with the lower wingtip in a bank: that costs speed and
+// health and throws it up a little. Going down faster than `crash` ends the flight.
+export const WATER = {
+  belly: 2.2, // m under the middle of the jet, with the waves
+  wing: 6.5, // m the tip hangs lower in a full bank
+  crash: 26, // m/s downwards: 12 degrees at cruise speed, 7 when boosting
+  hurt: 8, // health for a touch...
+  perSpeed: 1.4, // ...and for every m/s downwards
+  every: 0.25, // s between two touches that hurt
+  drag: 0.05, // of the speed lost with a touch, and...
+  dragPerSpeed: 0.008, // ...with every m/s downwards
 }
 
 // flight state `ground`: in the air, waiting on the runway, taking off or landing (the

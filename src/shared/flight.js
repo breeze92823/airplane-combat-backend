@@ -1,6 +1,6 @@
 // The arcade flight model: one deterministic step per input. The client predicts with it and the
 // server decides with it. test/flight-vectors.json (both repos) pins its results.
-import { AA, ARENA, BASE, BTN, FLIGHT, GROUND, GUN, LANDING, LAUNCH, STEP } from './tuning.js'
+import { AA, ARENA, BASE, BTN, FLIGHT, GROUND, GUN, LANDING, LAUNCH, STEP, WATER } from './tuning.js'
 import { BASE_PARK, baseDistance, baseToWorld, CORAL_ISLES } from './map.js'
 import { clamp, forward, lerp, smooth, wrapAngle, yawOf } from './math.js'
 
@@ -22,6 +22,7 @@ export function createFlight(x = 0, y = 300, z = 0, yaw = 0, pitch = 0, ground =
     auto: 0, // 1 = outside the arena, the autopilot is turning back
     ground, // GROUND: standing on the runway, taking off, landing or flying
     home, // index of the own base
+    touch: 0, // m/s downwards when this step touched the sea, else 0. Worked out by both sides, never sent
     kMove: 1, // all speeds, times (an event may change it)
     kSpeed: 1, kTurn: 1, kTank: 1, // this jet's boost speed, turn rate and boost tank, times the usual (jets.js)
   }
@@ -149,6 +150,7 @@ function stepGround(s, input) {
 // Advances `s` by STEP seconds. Returns true when the guns fire a shot this step.
 export function stepFlight(s, input) {
   const F = FLIGHT
+  s.touch = 0
   // LAND works anywhere the own base's guns reach.
   if (!s.ground && input.buttons & BTN.LAND && baseDistance(CORAL_ISLES.bases[s.home], s) < AA.range) {
     s.ground = GROUND.LANDING
@@ -164,7 +166,7 @@ export function stepFlight(s, input) {
   if (range > ARENA.turnBack) s.auto = 1
   else if (range < ARENA.release) s.auto = 0
   const aimYaw = s.auto ? CORAL_ISLES.steerClear(s.x, s.z, yawOf(-s.x, -s.z), s.yaw) : input.aimYaw
-  const aimPitch = s.auto ? 0.04 : clamp(input.aimPitch, -F.maxPitch, F.maxPitch)
+  const aimPitch = s.auto ? (s.y < 70 ? 0.3 : 0.04) : clamp(input.aimPitch, -F.maxPitch, F.maxPitch)
 
   // Throttle and boost tank.
   let want = F.cruise
@@ -213,11 +215,16 @@ export function stepFlight(s, input) {
   s.y += dir.y * s.speed * STEP
   s.z += (dir.z * s.speed - Math.sin(s.yaw) * side) * STEP
 
-  // The sea is a cushion and the sky has a lid; neither one hurts.
-  if (s.y < F.waterFloor) {
-    s.y = F.waterFloor
-    if (s.pitch < 0) s.pitch = 0
-    if (s.pitchRate < 0) s.pitchRate = 0
+  // The sea throws a jet back up and slows it down; what that does to it is the server's business.
+  // Over land the ground stops it first. The sky has a lid.
+  const low = seaUnder(s)
+  if (s.y < low && CORAL_ISLES.heightAt(s.x, s.z) < 0) {
+    s.touch = Math.max(0.1, -dir.y * s.speed)
+    s.y = low
+    s.speed = Math.max(F.brake * 0.8, s.speed * (1 - Math.min(0.4, WATER.drag + s.touch * WATER.dragPerSpeed)))
+    s.pitch = Math.max(s.pitch, 0.05 + Math.min(0.12, s.touch * 0.006))
+    s.pitchRate = Math.max(s.pitchRate, 0)
+    s.roll *= 0.8
   } else if (s.y > F.ceiling) {
     s.y = F.ceiling
     if (s.pitch > 0) s.pitch *= 0.9
@@ -242,6 +249,9 @@ export function stepFlight(s, input) {
   }
   return shot
 }
+
+// The height at which a jet with this bank touches the sea.
+export const seaUnder = (s) => WATER.belly + WATER.wing * Math.abs(Math.sin(s.roll))
 
 // Roll to draw: the bank plus the spin of a barrel roll in progress.
 export function drawnRoll(s) {

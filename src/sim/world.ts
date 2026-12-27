@@ -7,7 +7,7 @@ import { TARGET_KINDS, TARGET_RESPAWN, targetAt } from "../shared/targets.js";
 import {
   AA, ARENA, ASSIST, BASE, BTN, CASH, CLOSE, ENDLESS, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, HOLD, JET_RADIUS, MISSILE, NOVICE, PROTECT, RESPAWN, REWIND_TICKS,
   ROUND,
-  SCORE, STEP, STREAKS, TICK_RATE, WING,
+  SCORE, STEP, STREAKS, TICK_RATE, WING, WATER,
 } from "../shared/tuning.js";
 import { cleanInput, createFlight, isBoosting, stepFlight } from "../shared/flight.js";
 import { angleTo, gunDirection, pickAssist } from "../shared/combat.js";
@@ -101,6 +101,7 @@ export interface Pilot {
   closeIn: number; // s until the next close call can count
   closePending: number; // s left to survive for it
   gates: Map<string, number>; // stunt gate -> tick flown through
+  wetAt: number; // tick the sea hurt them last
   smashed: number; // scenery broken since the airship was here last
   combo: number; // ...in a row, each within SMASH.window of the one before
   comboAt: number; // tick of the last
@@ -191,7 +192,7 @@ export class SkySim {
       lastHurtAt: -1e9, lastHurtBy: "", lastAttackAt: -1e9, lastHitId: "", lastHitAt: -1e9, nemesis: "", damage: new Map(), boosting: false, firing: false,
       queue: [], tokens: 0, starved: 0, ack: -1, input: idleInput(), buttons: 0,
       hist: new Float64Array(HIST * HIST_STRIDE), histFrom: 0,
-      closeIn: 0, closePending: 0, gates: new Map(), smashed: 0, combo: 0, comboAt: -1e9,
+      closeIn: 0, closePending: 0, gates: new Map(), wetAt: -1e9, smashed: 0, combo: 0, comboAt: -1e9,
     };
     this.pilots.set(id, p);
     this.spawn(p);
@@ -601,6 +602,7 @@ export class SkySim {
     // Nobody shoots out of the safety of their base. The client leaves the button out the same way.
     if (this.safe(p) && input.buttons & BTN.FIRE) input = { ...input, buttons: input.buttons & ~BTN.FIRE };
     const from = { x: s.x, y: s.y, z: s.z };
+    const lowWing = Math.sin(s.roll);
     const wasRolling = s.rollT > 0;
     const shot = stepFlight(s, input);
     p.boosting = isBoosting(s, input);
@@ -621,6 +623,7 @@ export class SkySim {
       p.novice = Math.max(0, p.novice - STEP);
     }
     if (s.ground) return; // on the runway: no weapons, and nothing to crash into
+    if (s.touch && this.inWater(p, s.touch, lowWing)) return;
     if (shot) {
       p.protect = 0;
       this.fireGuns(p, input);
@@ -635,6 +638,25 @@ export class SkySim {
       return;
     }
     this.stuntGates(p, from);
+  }
+
+  // The sea hurts, a dive into it is the end. Returns whether it was. lowWing: positive = the left one.
+  private inWater(p: Pilot, down: number, lowWing: number) {
+    const s = p.s;
+    if (this.over) return false;
+    if (down < WATER.crash) {
+      if (p.protect > 0 || (this.tick - p.wetAt) * STEP < WATER.every) return false;
+      p.wetAt = this.tick;
+      const amount = Math.round(WATER.hurt + down * WATER.perSpeed);
+      // The wing that dipped, or else the tail.
+      const side = Math.abs(lowWing) > 0.3 ? Math.sign(lowWing) : 0;
+      this.wound(p, amount, { x: s.x + (side ? -Math.cos(s.yaw) * side : Math.sin(s.yaw)) * 20, y: s.y, z: s.z + (side ? Math.sin(s.yaw) * side : Math.cos(s.yaw)) * 20 });
+      p.lastHurtAt = this.tick;
+      this.events.push({ type: "hurt", to: p.id, data: { by: "", amount, weapon: "water" } });
+      if (p.hp > 0) return false;
+    }
+    this.takeDown(p, this.recentAttacker(p), "crash");
+    return true;
   }
 
   // Who gets the credit when something else finishes this pilot off.
