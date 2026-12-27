@@ -1,3 +1,4 @@
+import { endingOf } from "../shared/wreck.js";
 import { TARGET_KINDS, TARGET_RESPAWN, targetAt } from "../shared/targets.js";
 import {
   AA, ARENA, ASSIST, BASE, BTN, CASH, CLOSE, ENDLESS, FILL_PILOTS, FLARE, GROUND, GUN, HEALTH, HOLD, JET_RADIUS, MISSILE, NOVICE, PROTECT, RESPAWN, REWIND_TICKS,
@@ -412,7 +413,7 @@ export class SkySim {
       }
       if (!near.length) return;
       const { p, d } = near[Math.floor(this.random() * near.length)];
-      if (this.random() < BOSS.aim * (1 - (0.7 * d) / BOSS.range) && this.map.clear(from, p.s)) this.hurt(p, undefined, BOSS.damage, "boss");
+      if (this.random() < BOSS.aim * (1 - (0.7 * d) / BOSS.range) && this.map.clear(from, p.s)) this.hurt(p, undefined, BOSS.damage, "boss", from);
     });
   }
 
@@ -642,7 +643,7 @@ export class SkySim {
         // Luring somebody in earns the owner nothing; another attacker keeps the takedown.
         for (const id of v.damage.keys()) if (this.pilots.get(id)?.base === owner.base) v.damage.delete(id);
         const by = this.recentAttacker(v);
-        this.takeDown(v, by && this.allies(by, owner) ? undefined : by, "aa", owner.id);
+        this.takeDown(v, by && this.allies(by, owner) ? undefined : by, "aa", owner.id, base);
       }
     }
   }
@@ -933,7 +934,7 @@ export class SkySim {
           if (owner) this.hitBoss(part, owner, MISSILE.damage, "missile");
           break;
         }
-        this.hurt(o, owner, MISSILE.damage * (o.kit.power === "plate" ? POWERS.plate : 1), "missile");
+        this.hurt(o, owner, MISSILE.damage * (o.kit.power === "plate" ? POWERS.plate : 1), "missile", from);
         break;
       }
       if (boom) {
@@ -944,7 +945,8 @@ export class SkySim {
   }
 
   // --- Damage and takedowns ------------------------------------------------------------------------
-  hurt(v: Pilot, by: Pilot | undefined, amount: number, weapon: Weapon) {
+  // from: where it came from, when that is not where the attacker is.
+  hurt(v: Pilot, by: Pilot | undefined, amount: number, weapon: Weapon, from: Vec | undefined = by?.s) {
     if (this.over || (this.boss && by) || !v.alive || v.protect > 0 || this.safe(v) || (by && this.allies(by, v))) return;
     const person = by && this.leaderOf(by);
     if (person && !person.bot) {
@@ -964,7 +966,7 @@ export class SkySim {
       this.events.push({ type: "hit", to: by.id, data: { id: v.id, amount, weapon } });
     }
     this.events.push({ type: "hurt", to: v.id, data: { by: by?.id ?? "", amount, weapon } });
-    if (v.hp <= 0) this.takeDown(v, by, weapon);
+    if (v.hp <= 0) this.takeDown(v, by, weapon, "", from);
   }
 
   // Money for bringing v down, or for helping.
@@ -990,8 +992,10 @@ export class SkySim {
   }
 
   // baseOf: whose base guns did it.
-  takeDown(v: Pilot, by: Pilot | undefined, weapon: Weapon, baseOf = "") {
+  takeDown(v: Pilot, by: Pilot | undefined, weapon: Weapon, baseOf = "", from: Vec | undefined = by?.s) {
     if (!v.alive) return;
+    const seed = (this.tick * 31 + v.deaths * 7 + v.base) >>> 0; // not this.random: only for show
+    const { end, side } = endingOf(weapon, v.s, from ?? null, seed);
     if (by === v || this.over) by = undefined;
     // A duplicate's takedown pays its owner a share, or all of it when the owner had a real hand in it.
     let byWing = false;
@@ -1064,7 +1068,7 @@ export class SkySim {
       type: "down",
       data: {
         id: v.id, by: by?.id ?? "", byWing, weapon, baseOf, points, payback, bounty, streak, assists,
-        x: v.s.x, y: v.s.y, z: v.s.z,
+        x: v.s.x, y: v.s.y, z: v.s.z, yaw: v.s.yaw, pitch: v.s.pitch, roll: v.s.roll, speed: v.s.speed, end, side, seed,
       },
     });
   }
