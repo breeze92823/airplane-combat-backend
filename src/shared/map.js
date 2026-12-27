@@ -7,6 +7,8 @@
 //   places, ships        buildings (places.js) and ships (ships.js)
 //   bases                the five home bases: place, heading, parking spot, solid boxes
 //   steerClear(...)      a heading that goes around the bases' guns
+//   breakables           what can be destroyed (breakables.js). hits and ray take `gone`: the stage of each
+//   ray(o, d, range, time, gone, out)  the first thing a bullet meets
 //   clear(a, b)          straight line free of land? (rocks are ignored: they are thin)
 //   inCloud(p) / cloudBetween(a, b)
 import { clamp, lerp, mulberry32, smooth, wrapAngle, yawOf } from './math.js'
@@ -14,6 +16,7 @@ import { AA, BASE } from './tuning.js'
 import { buildPlaces } from './places.js'
 import { SHIP_KINDS, shipAt, SHIPS } from './ships.js'
 import { buildTargets } from './targets.js'
+import { BREAKS, BROKEN, buildBreakables } from './breakables.js'
 
 const SEABED = -40
 const foot0 = (t) => smooth((t - 0.1) / 0.3) // where the beach ends
@@ -72,7 +75,7 @@ function ridges(x, z, seed, octaves) {
   return clamp(sum, 0, 1)
 }
 
-function segmentDistance(px, py, pz, c) {
+export function segmentDistance(px, py, pz, c) {
   const vx = c.bx - c.ax
   const vy = c.by - c.ay
   const vz = c.bz - c.az
@@ -135,7 +138,7 @@ function hitsBase(b, x, y, z, r) {
   return hitsBoxes(b, 0, BASE_PARTS, BASE_REACH, x, y, z, r)
 }
 // The same for anything made of boxes: at { x, z, yaw }, standing on height y0.
-function hitsBoxes(b, y0, parts, far, x, y, z, r) {
+function hitsBoxes(b, y0, parts, far, x, y, z, r, skip) {
   const dx = x - b.x
   const dz = z - b.z
   const reach = far + r
@@ -149,9 +152,29 @@ function hitsBoxes(b, y0, parts, far, x, y, z, r) {
     const ox = Math.max(0, Math.abs(lx - p.x) - p.w / 2)
     const oy = Math.max(0, Math.abs(y - y0 - p.y) - p.h / 2)
     const oz = Math.max(0, Math.abs(lz - p.z) - p.d / 2)
-    if (ox * ox + oy * oy + oz * oz < r * r) return true
+    if (ox * ox + oy * oy + oz * oz < r * r && !skip?.(k)) return true
   }
   return false
+}
+
+// Does the ray o + d t, up to `far`, stay further than r from (x, y, z)?
+function misses(o, d, x, y, z, r, far) {
+  const ex = x - o.x, ey = y - o.y, ez = z - o.z
+  const t = clamp(ex * d.x + ey * d.y + ez * d.z, 0, far)
+  return (ex - d.x * t) ** 2 + (ey - d.y * t) ** 2 + (ez - d.z * t) ** 2 > r * r
+}
+// How far along the ray a box starts, Infinity without. at: { x, z, yaw } its axes, y0 their height.
+function rayBox(o, d, at, y0, b) {
+  const c = Math.cos(at.yaw), s = Math.sin(at.yaw), dx = o.x - at.x, dz = o.z - at.z
+  let near = 0, far = Infinity
+  const slab = (p, v, half) => {
+    if (Math.abs(v) < 1e-9) return Math.abs(p) <= half
+    const a = (-half - p) / v, e = (half - p) / v
+    near = Math.max(near, Math.min(a, e))
+    far = Math.min(far, Math.max(a, e))
+    return near <= far
+  }
+  return slab(dx * c - dz * s - b.x, d.x * c - d.z * s, b.w / 2) && slab(o.y - y0 - b.y, d.y, b.h / 2) && slab(dx * s + dz * c - b.z, d.x * s + d.z * c, b.d / 2) ? near : Infinity
 }
 
 export function createMap(def) {
@@ -264,13 +287,13 @@ export function createMap(def) {
 
   // Rocks: arches and sea stacks as capsules.
   const capsules = []
-  for (const a of def.arches) {
+  def.arches.forEach((a, arch) => {
     const p = archPoints(a)
     for (let i = 1; i < p.length; i++) {
-      capsules.push({ ax: p[i - 1].x, ay: p[i - 1].y, az: p[i - 1].z, bx: p[i].x, by: p[i].y, bz: p[i].z, r: a.r })
+      capsules.push({ ax: p[i - 1].x, ay: p[i - 1].y, az: p[i - 1].z, bx: p[i].x, by: p[i].y, bz: p[i].z, r: a.r, arch, item: -1 })
     }
-  }
-  for (const s of def.stacks) capsules.push({ ax: s.x, ay: -12, az: s.z, bx: s.x, by: s.h - s.r, bz: s.z, r: s.r })
+  })
+  for (const s of def.stacks) capsules.push({ ax: s.x, ay: -12, az: s.z, bx: s.x, by: s.h - s.r, bz: s.z, r: s.r, arch: -1, item: -1 })
 
   // Cloud banks: balls that hide a jet from missile locks.
   const rand = mulberry32(seed + 77)
@@ -283,16 +306,23 @@ export function createMap(def) {
 
   const places = buildPlaces(def, heightAt)
   const at = { x: 0, z: 0, yaw: 0 }
-  function hits(x, y, z, r, time) {
+  const whole = new Uint8Array(1024)
+  const parts = { places, islands, arches: def.arches, ships: SHIPS, capsules, heightAt }
+  const { items: breakables, shipItems } = buildBreakables(parts)
+  // Is item i out of the way?
+  const open = (gone, i) => i >= 0 && gone[i] === BROKEN && !BREAKS[breakables[i].kind].core
+  function hits(x, y, z, r, time, gone = whole) {
     if (y - r < heightAt(x, z)) return true
     for (const c of capsules) {
       if (Math.abs(x - c.ax) > 260 || Math.abs(z - c.az) > 260) continue
-      if (segmentDistance(x, y, z, c) < c.r + r) return true
+      if (segmentDistance(x, y, z, c) < c.r + r && !open(gone, c.item)) return true
     }
     for (const b of bases) if (hitsBase(b, x, y, z, r)) return true
-    for (const p of places) if (hitsBoxes(p, p.y0, p.parts, 62, x, y, z, r)) return true
+    for (const p of places) if (hitsBoxes(p, p.y0, p.parts, 62, x, y, z, r, (k) => open(gone, p.items[k]))) return true
     if (time !== undefined && y < 40 + r) {
-      for (const s of SHIPS) {
+      for (let i = 0; i < SHIPS.length; i++) {
+        const s = SHIPS[i]
+        if (open(gone, shipItems[i])) continue
         // Its whole circle is out of reach: no need to know where it is.
         const kind = SHIP_KINDS[s.kind]
         if (Math.abs(Math.hypot(x - s.x, z - s.z) - s.r) > kind.reach + r) continue
@@ -300,6 +330,62 @@ export function createMap(def) {
       }
     }
     return false
+  }
+
+  // The first thing on the way from o along the unit vector d. out: { t: m, item, what }, what: '' nothing,
+  // 'item' (item = its number), 'solid', 'land' or 'sea'. ground: look for land and sea, too.
+  const spot = { x: 0, z: 0, yaw: 0 }
+  function ray(o, d, range, time, gone, out, ground = true) {
+    out.t = range
+    out.item = -1
+    out.what = ''
+    const see = (t, what, item) => {
+      if (t >= out.t) return
+      out.t = t
+      out.what = what
+      out.item = item
+    }
+    for (const it of breakables) {
+      if (it.arch >= 0 || open(gone, it.index)) continue
+      let at = it
+      if (it.ship >= 0) at = shipAt(SHIPS[it.ship], time, spot)
+      if (misses(o, d, at.x, it.y + it.mid, at.z, it.r, out.t)) continue
+      for (const b of it.boxes) see(rayBox(o, d, at, it.y, b), 'item', it.index)
+    }
+    // What always stays: quays and bases.
+    for (const p of places) if (!misses(o, d, p.x, p.y0, p.z, 90, out.t)) p.parts.forEach((b, k) => { if (p.items[k] < 0) see(rayBox(o, d, p, p.y0, b), 'solid', -1) })
+    for (const b of bases) if (!misses(o, d, b.x, 20, b.z, 150, out.t)) for (const k in BASE_PARTS) see(rayBox(o, d, b, 0, BASE_PARTS[k]), 'solid', -1)
+    for (const c of capsules) {
+      if (open(gone, c.item)) continue
+      const far = Math.hypot(c.bx - c.ax, c.by - c.ay, c.bz - c.az) / 2 + c.r
+      if (misses(o, d, (c.ax + c.bx) / 2, (c.ay + c.by) / 2, (c.az + c.bz) / 2, far, out.t)) continue
+      for (let t = 0, k = 0; k < 40 && t < out.t; k++) {
+        const gap = segmentDistance(o.x + d.x * t, o.y + d.y * t, o.z + d.z * t, c) - c.r
+        if (gap < 0.4) {
+          see(t, c.item >= 0 ? 'item' : 'solid', c.item)
+          break
+        }
+        t += gap
+      }
+    }
+    if (!ground) return out
+    if (d.y < 0 && o.y > 0) {
+      const t = -o.y / d.y
+      if (t < out.t && heightAt(o.x + d.x * t, o.z + d.z * t) < 0) see(t, 'sea', -1)
+    }
+    const under = (t) => o.y + d.y * t < heightAt(o.x + d.x * t, o.z + d.z * t)
+    for (let t = 0, last = 0; t < out.t; last = t) {
+      t = Math.min(t + 18, out.t)
+      if (!under(t)) continue
+      for (let k = 0; k < 6; k++) {
+        const m = (last + t) / 2
+        if (under(m)) t = m
+        else last = m
+      }
+      see(t, 'land', -1)
+      break
+    }
+    return out
   }
 
   function clear(a, b) {
@@ -349,7 +435,7 @@ export function createMap(def) {
 
   const targets = buildTargets({ places, bases, islands, ships: SHIPS, heightAt })
 
-  return { ...def, grid, targets, heightAt, hits, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases, places, ships: SHIPS }
+  return { ...def, grid, targets, breakables, shipItems, heightAt, hits, ray, clear, steerClear, inCloud, cloudBetween, capsules, clouds, bases, places, ships: SHIPS }
 }
 
 // Did the move a -> b pass through a stunt gate (a disc facing along its yaw)?

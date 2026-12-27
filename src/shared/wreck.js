@@ -24,6 +24,7 @@ export function endingOf(weapon, v, from, seed) {
     if (Math.abs(b.right) > 0.12) side = b.right > 0 ? 1 : -1
   }
   if (luck < 0.1) return { end: 'blast', side }
+  if (weapon === 'debris') return { end: 'half', side }
   if (weapon === 'missile') return { end: luck < 0.82 ? 'half' : 'wing', side }
   // Bullets from behind find the engines, from anywhere else mostly a wing.
   return { end: luck < (ahead < -0.7 ? 0.65 : 0.25) ? 'engine' : 'wing', side }

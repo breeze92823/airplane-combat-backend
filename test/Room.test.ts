@@ -57,6 +57,22 @@ describe("sky room", () => {
     assert.strictEqual((room as any).sim.pilots.get(c.sessionId).score, 0);
   });
 
+  it("shows who joins late what is already broken, and says when it is whole again", async () => {
+    const room = await colyseus.createRoom<any>("sky", {});
+    quiet(await colyseus.connectTo(room, { name: "A" }));
+    const sim = (room as any).sim;
+    sim.hitItem(3, 1e6, undefined, 0);
+    sim.hitItem(40, 5, undefined, 0);
+    const late = quiet(await colyseus.connectTo(room, { name: "B" }));
+    const broken = () => late.state.broken as any;
+    for (let i = 0; i < 60 && !(broken()?.size >= 2); i++) await sleep(50);
+    assert.strictEqual(broken().get("3"), 3);
+    assert.ok([1, 2].includes(broken().get("40")));
+    sim.breaks[3].back = 0;
+    for (let i = 0; i < 60 && broken().has("3"); i++) await sleep(50);
+    assert.ok(!broken().has("3"));
+  });
+
   it("has exactly one base for every player", () => {
     assert.strictEqual(ROOM_MAX_CLIENTS, BASE.count);
     for (let i = 0; i < MAP_COUNT; i++) assert.strictEqual(getMap(i).bases.length, ROOM_MAX_CLIENTS);

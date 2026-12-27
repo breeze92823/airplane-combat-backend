@@ -31,7 +31,7 @@ export const LOOKS = [
   look('trail', 't-l0', 'Sunset', 6000, 10, { color: [1, 0.62, 0.3], earned: 'log', set: 0 }),
   look('trail', 't-l1', 'Tide', 6000, 10, { color: [0.3, 0.95, 0.85], earned: 'log', set: 1 }),
   look('trail', 't-l2', 'Blossom', 6000, 10, { color: [1, 0.6, 0.8], earned: 'log', set: 2 }),
-  // boom: what a jet you take down turns into
+  // boom: what a jet you take down turns into, and what big things you destroy go up in
   look('boom', 'b-confetti', 'Confetti', 2000, 5),
   look('boom', 'b-fireworks', 'Fireworks', 8000, 14),
   look('boom', 'b-lightning', 'Lightning', 20000, 22),
@@ -46,6 +46,9 @@ export const LOOKS = [
   look('title', 'n-l0', 'Sun Chaser', 5000, 10, { earned: 'log', set: 0 }),
   look('title', 'n-l1', 'Wave Rider', 5000, 10, { earned: 'log', set: 1 }),
   look('title', 'n-l2', 'Storm Pilot', 5000, 10, { earned: 'log', set: 2 }),
+  look('boom', 'b-bubbles', 'Bubbles', 3500, 8),
+  look('boom', 'b-shock', 'Shockwave', 12000, 17),
+  look('boom', 'b-nova', 'Golden Nova', 45000, 28),
 ]
 export const LOOK_KINDS = ['paint', 'trail', 'boom', 'title']
 export const lookOf = (id) => LOOKS.find((l) => l.id === id)

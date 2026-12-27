@@ -213,6 +213,10 @@ export class SkyRoom extends Room<{ state: SkyState }> {
       if (d.kind === "assist") to(e.to, "assists");
       else if (d.kind === "win") to(e.to, "wins");
       else if (["balloon", "tank", "cargo"].includes(d.kind)) to(e.to, "targets");
+    } else if (e.type === "smash") {
+      to(e.to, "smash");
+      if (d.n === 5) to(e.to, "combo5");
+      if (d.big) to(e.to, "giants");
     } else if (e.type === "bonus") to(e.to, d.kind === "stunt" ? "stunts" : "close");
     else if (e.type === "earned") {
       if (!d.idle) to(e.to, "rounds");
@@ -299,6 +303,8 @@ export class SkyRoom extends Room<{ state: SkyState }> {
     state.over = sim.over;
     state.boss = sim.boss ? String.fromCharCode(...sim.boss.hp.map((h, i) => Math.ceil((h / sim.boss.max[i]) * 100))) : "";
     state.left = Math.max(0, Math.ceil(sim.endless ? sim.bossLeft : sim.left));
+    for (const k of [...state.broken.keys()]) if (!sim.gone[Number(k)]) state.broken.delete(k);
+    sim.gone.forEach((stage, i) => { if (stage && state.broken.get(String(i)) !== stage) state.broken.set(String(i), stage); });
     let targets = 0;
     sim.targets.forEach((t, i) => { if (t.health > 0) targets |= 1 << i; });
     state.targets = targets >>> 0;

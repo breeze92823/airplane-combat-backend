@@ -1,3 +1,6 @@
+import { shipAt } from "../shared/ships.js";
+import { BREAKS, BROKEN, fallAngle, FALL_TIME, SMASH, stageOf } from "../shared/breakables.js";
+import { segmentDistance } from "../shared/map.js";
 import { zoneOf } from "../shared/damage.js";
 import { endingOf } from "../shared/wreck.js";
 import { TARGET_KINDS, TARGET_RESPAWN, targetAt } from "../shared/targets.js";
@@ -22,7 +25,12 @@ export interface Vec { x: number; y: number; z: number }
 export interface Input { seq: number; aimYaw: number; aimPitch: number; throttle: number; roll: number; buttons: number; view: number }
 export type Flight = ReturnType<typeof createFlight>;
 export type Kit = ReturnType<typeof kitOf>;
-export type Weapon = "guns" | "missile" | "crash" | "aa" | "boss";
+export type Weapon = "guns" | "missile" | "crash" | "aa" | "boss" | "debris";
+type BreakKind = keyof typeof BREAKS;
+// One entry of map.breakables.
+interface Item extends Vec { index: number; kind: string; yaw: number; r: number; mid: number; top: number; place: number; ship: number; arch: number }
+// Something that goes off a little later: a blast, or a tall thing coming down on item `item`.
+interface Fuse { at: number; by: string; x: number; y: number; z: number; r: number; damage: number; place: number; fall?: { item: number; yaw: number; from: number } }
 
 export interface Pilot {
   id: string;
@@ -93,6 +101,9 @@ export interface Pilot {
   closeIn: number; // s until the next close call can count
   closePending: number; // s left to survive for it
   gates: Map<string, number>; // stunt gate -> tick flown through
+  smashed: number; // scenery broken since the airship was here last
+  combo: number; // ...in a row, each within SMASH.window of the one before
+  comboAt: number; // tick of the last
 }
 
 export interface Missile {
@@ -114,6 +125,9 @@ const idleInput = (): Input => ({ seq: 0, aimYaw: 0, aimPitch: 0, throttle: 0, r
 type TargetKind = keyof typeof TARGET_KINDS;
 type Target = { index: number; kind: string; x: number; y: number; z: number; drift: number };
 
+const wall = { t: 0, item: -1, what: "" }; // reused by every ray
+const spot = { x: 0, y: 0, z: 0 };
+
 export class SkySim {
   tick = 0;
   // Seconds since the room opened: ships sail by it.
@@ -124,6 +138,11 @@ export class SkySim {
   missiles = new Map<string, Missile>();
   // Balloons, tanks, cargo (map.targets): health left, and the tick a destroyed one is back.
   targets: { health: number; back: number }[] = [];
+  // Scenery that can be destroyed (map.breakables): health left and the tick it is whole again.
+  // gone: the stage of each, what map.hits and map.ray ask for.
+  breaks: { health: number; back: number }[] = [];
+  gone = new Uint8Array(0);
+  private fuses: Fuse[] = [];
   events: SimEvent[] = [];
   map = getMap(0);
   // What a Bloxity event has changed (events.ts).
@@ -153,6 +172,9 @@ export class SkySim {
   useMap(i: number) {
     this.map = getMap(i);
     this.targets = this.map.targets.map((t: Target) => ({ health: TARGET_KINDS[t.kind as TargetKind].health, back: 0 }));
+    this.breaks = this.map.breakables.map((b: Item) => ({ health: BREAKS[b.kind as BreakKind].health, back: 0 }));
+    this.gone = new Uint8Array(this.breaks.length);
+    this.fuses = [];
   }
 
   // --- Joining and leaving --------------------------------------------------------
@@ -169,7 +191,7 @@ export class SkySim {
       lastHurtAt: -1e9, lastHurtBy: "", lastAttackAt: -1e9, lastHitId: "", lastHitAt: -1e9, nemesis: "", damage: new Map(), boosting: false, firing: false,
       queue: [], tokens: 0, starved: 0, ack: -1, input: idleInput(), buttons: 0,
       hist: new Float64Array(HIST * HIST_STRIDE), histFrom: 0,
-      closeIn: 0, closePending: 0, gates: new Map(),
+      closeIn: 0, closePending: 0, gates: new Map(), smashed: 0, combo: 0, comboAt: -1e9,
     };
     this.pilots.set(id, p);
     this.spawn(p);
@@ -330,6 +352,7 @@ export class SkySim {
     this.targets.forEach((t, i) => {
       if (t.health <= 0 && this.tick >= t.back) t.health = TARGET_KINDS[this.map.targets[i].kind as TargetKind].health;
     });
+    this.stepScenery();
     this.stepMissiles();
     if (this.tick % AA.every === 0) this.fireBaseGuns();
     for (const p of this.pilots.values()) {
@@ -358,6 +381,7 @@ export class SkySim {
   }
   private endBoss() {
     const { down } = this.boss;
+    this.demolisher();
     for (const p of this.players) if (!p.bot && p.bossDamage > 0) this.events.push({ type: "share", to: p.id, data: { damage: p.bossDamage } });
     this.boss = null;
     this.bossLeft = ENDLESS.bossEvery / this.knobs.bossChance;
@@ -503,7 +527,7 @@ export class SkySim {
     const x = clamp(fell.x, -ARENA.release * 0.7, ARENA.release * 0.7);
     const z = clamp(fell.z, -ARENA.release * 0.7, ARENA.release * 0.7);
     let y = Math.max(fell.y, 120) + 60;
-    while (y < 900 && this.map.hits(x, y, z, 60, this.time)) y += 40;
+    while (y < 900 && this.map.hits(x, y, z, 60, this.time, this.gone)) y += 40;
     p.s = createFlight(x, y, z, fell.yaw, 0, GROUND.AIR, p.base);
     this.tune(p);
     p.protect = PROTECT.spawn;
@@ -604,8 +628,10 @@ export class SkySim {
     if (pressed & BTN.MISSILE) this.fireMissile(p);
     if (pressed & BTN.FLARE) this.fireFlares(p);
     if (!p.alive) return;
-    if (this.map.hits(s.x, s.y, s.z, JET_RADIUS, this.time) || this.hitsBoss(s.x, s.y, s.z, JET_RADIUS)) {
-      this.takeDown(p, this.recentAttacker(p), "crash");
+    if (this.map.hits(s.x, s.y, s.z, JET_RADIUS, this.time, this.gone) || this.hitsBoss(s.x, s.y, s.z, JET_RADIUS)) {
+      const by = this.recentAttacker(p);
+      this.takeDown(p, by, "crash");
+      this.blast(s, JET_RADIUS + 5, SMASH.crash, by ?? p);
       return;
     }
     this.stuntGates(p, from);
@@ -798,6 +824,13 @@ export class SkySim {
       part = o.i;
       hitAt = o;
     }
+    // Walls stop bullets, and break.
+    this.map.ray(s, dir, nearest, this.time, this.gone, wall, false);
+    if (wall.what && (part < 0 && thing < 0 && !hit || wall.t < nearest - 7)) {
+      const at = { x: s.x + dir.x * wall.t, y: s.y + dir.y * wall.t, z: s.z + dir.z * wall.t };
+      if (wall.item >= 0 && !p.bot && this.map.clear(s, at)) this.hitItem(wall.item, GUN.damage * p.kit.gun, p, yawOf(dir.x, dir.z), true);
+      return;
+    }
     if (part >= 0) {
       if (this.map.clear(s, hitAt)) this.hitBoss(part, p, GUN.damage * p.kit.gun, "guns");
     } else if (thing >= 0) {
@@ -805,18 +838,130 @@ export class SkySim {
     } else if (hit && this.map.clear(s, hitAt)) this.hurt(hit, p, GUN.damage * p.kit.gun, "guns");
   }
 
-  private hitTarget(i: number, by: Pilot) {
+  // quiet: a blast did it, not a shot of theirs.
+  private hitTarget(i: number, by: Pilot | undefined, amount: number = GUN.damage, quiet = false) {
     if (this.over) return;
     const t = this.targets[i];
-    t.health -= GUN.damage;
-    this.events.push({ type: "hit", to: by.id, data: { id: "", amount: GUN.damage, weapon: "guns", target: i } });
+    if (t.health <= 0) return;
+    t.health -= amount;
+    if (by && !quiet) this.events.push({ type: "hit", to: by.id, data: { id: "", amount, weapon: "guns", target: i } });
     if (t.health > 0) return;
     t.back = this.tick + Math.round(TARGET_RESPAWN / STEP);
-    const kind = TARGET_KINDS[this.map.targets[i].kind as TargetKind];
+    const where = this.map.targets[i];
+    this.events.push({ type: "pop", data: { i, by: by?.id ?? "" } });
+    // Fuel burns: whatever stands next to a tank goes with it.
+    if (where.kind === "tank") this.light(where, { r: 30, damage: 90, wait: 0.3 }, by, this.placeOf(where));
+    if (!by || by.bot) return;
+    const kind = TARGET_KINDS[where.kind as TargetKind];
     by.score += kind.points * this.worth;
     by.cash += kind.cash;
-    this.events.push({ type: "pop", data: { i, by: by.id } });
     this.events.push({ type: "cash", to: by.id, data: { amount: kind.cash, kind: this.map.targets[i].kind, repeat: 0 } });
+  }
+
+  // --- Scenery (shared/breakables.js) ------------------------------------------------------------------
+  // The place a point belongs to, or -1: things of one place set each other off from further away.
+  private placeOf(at: Vec) {
+    return this.map.places.findIndex((p: Vec) => Math.hypot(p.x - at.x, p.z - at.z) < 70);
+  }
+  private itemAt(i: number): Vec {
+    const it = this.map.breakables[i];
+    const at = it.ship >= 0 ? shipAt(this.map.ships[it.ship], this.time, { x: 0, z: 0, yaw: 0 }) : it;
+    return { x: at.x, y: it.y + it.mid, z: at.z };
+  }
+  // yaw: which way it was pushed. shot: by a bullet of `by`, who hears about it.
+  hitItem(i: number, amount: number, by: Pilot | undefined, yaw: number, shot = false) {
+    if (this.over || this.gone[i] === BROKEN) return;
+    const it = this.map.breakables[i], kind = BREAKS[it.kind as BreakKind] as { health: number; cash: number; points: number; back: number; big?: boolean; fall?: number; blast?: { r: number; damage: number; wait: number } };
+    const b = this.breaks[i];
+    b.health -= amount;
+    this.gone[i] = stageOf(b.health / kind.health);
+    if (by && shot) this.events.push({ type: "hit", to: by.id, data: { id: "", amount, weapon: "guns", item: i } });
+    if (b.health > 0) return;
+    b.back = this.tick + Math.round(kind.back / STEP);
+    by = by && this.leaderOf(by);
+    this.events.push({ type: "break", data: { i, by: by?.id ?? "", yaw: Math.round(yaw * 100) / 100 } });
+    const at = this.itemAt(i);
+    if (kind.fall) this.fuses.push({ at: this.tick, by: by?.id ?? "", ...at, r: 0, damage: 0, place: -1, fall: { item: i, yaw, from: this.tick } });
+    if (kind.blast) {
+      // What falls goes off where it lands.
+      const reach = kind.fall ? kind.fall * 0.5 : 0;
+      this.light({ x: at.x - Math.sin(yaw) * reach, y: kind.fall ? it.y + 4 : at.y, z: at.z - Math.cos(yaw) * reach }, kind.blast, by, it.place);
+    }
+    if (by && !by.bot) this.credit(by, kind, i);
+  }
+  // Points go up in a row, Cash goes down with every one of the last minutes: a treat, never a living.
+  private credit(by: Pilot, kind: { cash: number; points: number; big?: boolean }, i: number) {
+    by.combo = (this.tick - by.comboAt) * STEP < SMASH.window ? by.combo + 1 : 1;
+    by.comboAt = this.tick;
+    by.smashed += kind.points;
+    const points = kind.points * Math.min(by.combo, SMASH.most) * this.worth;
+    by.score += points;
+    const times = (by.paidBy.get("!smash") ?? []).filter((t) => this.recent(t));
+    const amount = Math.max(1, Math.round(kind.cash * Math.max(SMASH.least, SMASH.fade ** times.length)));
+    by.paidBy.set("!smash", [...times, this.tick]);
+    by.cash += amount;
+    this.events.push({ type: "cash", to: by.id, data: { amount, kind: "smash", repeat: 0 } });
+    this.events.push({ type: "smash", to: by.id, data: { n: by.combo, points, i, big: !!kind.big } });
+  }
+  private light(at: Vec, blast: { r: number; damage: number; wait: number }, by: Pilot | undefined, place: number) {
+    this.fuses.push({ at: this.tick + Math.round(blast.wait / STEP), by: by?.id ?? "", x: at.x, y: at.y, z: at.z, r: blast.r, damage: blast.damage, place });
+  }
+  // Hurts scenery and targets around a point, never jets.
+  blast(at: Vec, r: number, amount: number, by: Pilot | undefined, place = -1) {
+    this.map.breakables.forEach((it: Item, i: number) => {
+      if (this.gone[i] === BROKEN) return;
+      const o = this.itemAt(i);
+      // Within one harbour everything hangs together.
+      const reach = r * (place >= 0 && it.place === place ? 1.35 : 1) + Math.min(it.r * 0.6, 26);
+      if (Math.abs(o.x - at.x) > reach || Math.abs(o.z - at.z) > reach || Math.hypot(o.x - at.x, o.y - at.y, o.z - at.z) > reach) return;
+      this.hitItem(i, amount, by, yawOf(o.x - at.x || 0.01, o.z - at.z));
+    });
+    this.targets.forEach((t, i) => {
+      if (t.health <= 0) return;
+      const o = targetAt(this.map.targets[i], this.time, { x: 0, y: 0, z: 0 });
+      const same = place >= 0 && this.placeOf(o) === place;
+      if (Math.hypot(o.x - at.x, o.y - at.y, o.z - at.z) < r * (same ? 1.35 : 1) + 4) this.hitTarget(i, by, amount, true);
+    });
+  }
+  private stepScenery() {
+    const now = this.fuses;
+    this.fuses = [];
+    for (const f of now) {
+      const by = this.pilots.get(f.by);
+      if (f.fall) {
+        this.crush(f.fall, by);
+        if ((this.tick - f.fall.from) * STEP < FALL_TIME) this.fuses.push(f);
+      } else if (this.tick < f.at) this.fuses.push(f);
+      else this.blast(f, f.r, f.damage, by, f.place);
+    }
+    if (this.tick % 15) return;
+    this.breaks.forEach((b, i) => {
+      if (this.gone[i] !== BROKEN || this.tick < b.back) return;
+      // Never around somebody.
+      const at = this.itemAt(i), room = this.map.breakables[i].r + 45;
+      for (const p of this.pilots.values()) if (p.alive && Math.hypot(p.s.x - at.x, p.s.y - at.y, p.s.z - at.z) < room) return;
+      b.health = BREAKS[this.map.breakables[i].kind as BreakKind].health;
+      this.gone[i] = 0;
+    });
+  }
+  // Something tall tips over: jets it lands on are down, and whoever felled it gets them.
+  private crush(fall: { item: number; yaw: number; from: number }, by: Pilot | undefined) {
+    if (this.boss || this.over) return;
+    const it = this.map.breakables[fall.item], a = fallAngle((this.tick - fall.from) * STEP), long = it.top;
+    const beam = { ax: it.x, ay: it.y, az: it.z, bx: it.x - Math.sin(fall.yaw) * Math.sin(a) * long, by: it.y + Math.cos(a) * long, bz: it.z - Math.cos(fall.yaw) * Math.sin(a) * long };
+    for (const p of [...this.pilots.values()]) {
+      if (!p.alive || p.s.ground || p.protect > 0 || this.safe(p) || this.leaderOf(p)?.novice > 0) continue;
+      if (segmentDistance(p.s.x, p.s.y, p.s.z, beam) < JET_RADIUS + 3) this.takeDown(p, by && !this.allies(by, p) ? by : undefined, "debris", "", { x: it.x, y: it.y + long, z: it.z });
+    }
+  }
+  // The airship has been here: who broke the most since last time?
+  private demolisher() {
+    const best = this.players.filter((p) => !p.bot && p.smashed > 0).sort((a, b) => b.smashed - a.smashed)[0];
+    for (const p of this.pilots.values()) p.smashed = 0;
+    if (!best) return;
+    best.cash += SMASH.prize;
+    this.events.push({ type: "cash", to: best.id, data: { amount: SMASH.prize, kind: "demolisher", repeat: 0 } });
+    this.events.push({ type: "demolisher", data: { id: best.id } });
   }
 
   // How many times the usual a lock on the present target takes.
@@ -921,7 +1066,13 @@ export class SkySim {
       m.z += d.z * MISSILE.speed * STEP;
       m.life -= STEP;
 
-      let boom = m.life <= 0 || m.y < 0 || this.map.hits(m.x, m.y, m.z, 1, this.time);
+      // Houses and balloons are not solid, but they stop a missile.
+      this.map.ray(from, d, MISSILE.speed * STEP, this.time, this.gone, wall, false);
+      let boom = m.life <= 0 || m.y < 0 || !!wall.what || this.map.hits(m.x, m.y, m.z, 1, this.time, this.gone) || this.targets.some((t, i) => {
+        if (t.health <= 0) return false;
+        const o = targetAt(this.map.targets[i], this.time, spot);
+        return Math.abs(o.x - m.x) < 20 && Math.abs(o.z - m.z) < 20 && Math.hypot(o.x - m.x, o.y - m.y, o.z - m.z) < TARGET_KINDS[this.map.targets[i].kind as TargetKind].radius;
+      });
       // Only what was locked: a stray missile never surprises a bystander.
       for (const o of [this.quarry(m.target)]) {
         if (!o?.alive) continue;
@@ -942,6 +1093,7 @@ export class SkySim {
       }
       if (boom) {
         this.missiles.delete(m.id);
+        this.blast(m, SMASH.reach, SMASH.missile, this.pilots.get(m.owner));
         this.events.push({ type: "boom", data: { x: m.x, y: m.y, z: m.z } });
       }
     }
@@ -1101,7 +1253,7 @@ export class SkySim {
     if (p.closeIn > 0 || p.protect > 0 || p.s.speed < CLOSE.minSpeed) return;
     const s = p.s;
     const land = this.map.heightAt(s.x, s.z);
-    let near = (land > 6 && s.y - land < CLOSE.ground) || this.map.hits(s.x, s.y, s.z, CLOSE.ground, this.time);
+    let near = (land > 6 && s.y - land < CLOSE.ground) || this.map.hits(s.x, s.y, s.z, CLOSE.ground, this.time, this.gone);
     if (!near) {
       for (const o of this.pilots.values()) {
         if (this.allies(o, p) || !o.alive || Math.abs(o.s.x - s.x) > CLOSE.jet) continue;

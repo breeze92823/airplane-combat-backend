@@ -5,7 +5,7 @@ import { finishSaves, Seat } from "../src/bank.js";
 import { utcDay } from "../src/daily.js";
 import { __setPlayersForTest } from "../src/db.js";
 import { due, missions, openCrate, readCounts, readSave } from "../src/profile.js";
-import { DAILY_CASH, dailyGoals } from "../src/shared/goals.js";
+import { DAILY_CASH, dailyGoals, WEEKLY } from "../src/shared/goals.js";
 import { JETS, upgradePrice, xpFor } from "../src/shared/jets.js";
 import { CRATE, LOOKS } from "../src/shared/looks.js";
 import { FakePlayers } from "./fakePlayers.js";
@@ -143,7 +143,7 @@ describe("hangar shop", () => {
     const s = readSave({ cash: 1.5, jets: ["nova", "nope", 3], jet: "wasp", up: { guns: 99 }, look: { paint: "p-gold" }, looks: null } as any);
     assert.deepStrictEqual([s.cash, s.jets, s.jet, s.up.guns, s.look.paint], [0, ["sparrow", "nova"], "sparrow", 10, ""]);
     assert.deepStrictEqual(due(s, readCounts({ counts: "x" } as any)), []);
-    assert.strictEqual(missions(s, readCounts({})).weekly.length, 5);
+    assert.strictEqual(missions(s, readCounts({})).weekly.length, WEEKLY.length);
     assert.strictEqual(new Set([...LOOKS, ...JETS].map((x) => x.id)).size, LOOKS.length + JETS.length);
   });
 });

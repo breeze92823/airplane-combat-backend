@@ -64,6 +64,7 @@ export const SkyState = schema(
     over: t.boolean().default(false), // results are showing
     left: t.uint16().default(0), // s of the round, or of its results
     boss: t.string().default(""), // one character per part of the airship, its health in % as the code; "" = not here
+    broken: t.map("uint8"), // scenery that is not whole: number in map.breakables -> its stage
     targets: t.uint32().default(0), // one bit per map.targets: still there
   },
   "SkyState",
