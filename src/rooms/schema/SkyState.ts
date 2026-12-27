@@ -31,6 +31,7 @@ export const PilotState = schema(
     kills: t.uint16().default(0),
     deaths: t.uint16().default(0),
     streak: t.uint16().default(0),
+    wounds: t.uint16().default(0), // how bad each part looks, and which was hit last (shared/damage.js)
     life: t.uint16().default(0), // +1 per spawn, so nobody draws a jet gliding to its new place
   },
   "PilotState",

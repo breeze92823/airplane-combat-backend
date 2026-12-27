@@ -1,3 +1,4 @@
+import { packWounds } from "../shared/damage.js";
 import { Room, Client } from "colyseus";
 
 import { NAME_MAX, MESSAGES_PER_SECOND, RECONNECT_SECONDS, ROOM_MAX_CLIENTS } from "../constants.js";
@@ -336,6 +337,7 @@ export class SkyRoom extends Room<{ state: SkyState }> {
         (p.protect > 0 || sim.safe(p) ? FLAG.PROTECTED : 0) | (p.alive && p.input.throttle < 0 ? FLAG.BRAKING : 0) |
         (p.alive && p.s.ground ? FLAG.GROUND : 0);
       o.hp = Math.max(0, Math.ceil(p.hp));
+      o.wounds = packWounds(p.zones, p.maxHp - Math.max(0, p.hp), p.maxHp, p.zone);
       o.score = Math.round(p.score);
       o.kills = p.kills;
       o.deaths = p.deaths;

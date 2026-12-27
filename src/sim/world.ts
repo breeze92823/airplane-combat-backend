@@ -1,3 +1,4 @@
+import { zoneOf } from "../shared/damage.js";
 import { endingOf } from "../shared/wreck.js";
 import { TARGET_KINDS, TARGET_RESPAWN, targetAt } from "../shared/targets.js";
 import {
@@ -38,6 +39,8 @@ export interface Pilot {
   base: number; // index in map.bases. Also the team: a pilot and their duplicates share it
   s: Flight;
   hp: number;
+  zones: number[]; // damage per part of the jet, and the part hit last (shared/damage.js): for show
+  zone: number;
   alive: boolean;
   respawnIn: number; // s
   manual: boolean; // comes back only when the player asks to (their death screen)
@@ -158,7 +161,7 @@ export class SkySim {
     if (!opts.bot && !leader && this.players.length >= BASE.count) this.dropBots(1); // its base goes to the player
     const p: Pilot = {
       id, name, account: "", base: leader ? leader.base : this.freeBase(), leader: leader?.id ?? "", slot: opts.slot ?? 0, bot: leader ? createWingBrain(this.random) : opts.bot ? createBrain(this.random) : null, touch: !!opts.touch,
-      s: createFlight(), hp: 0, maxHp: leader ? WING.health : HEALTH.max, jet: "sparrow", kit: leader ? { ...kitOf("sparrow"), power: "" } : kitOf("sparrow"), nextKit: null, alive: false, respawnIn: 0, protect: 0,
+      s: createFlight(), hp: 0, zones: [0, 0, 0, 0], zone: 0, maxHp: leader ? WING.health : HEALTH.max, jet: "sparrow", kit: leader ? { ...kitOf("sparrow"), power: "" } : kitOf("sparrow"), nextKit: null, alive: false, respawnIn: 0, protect: 0,
       manual: !!opts.manual, asked: false, lifeScore: 0, bossDamage: 0, flown: 0, roundCash: 0, novice: 0, revives: 0, revive: false, fell: null, untouched: this.left > ROUND.play - 20, holdAsked: false, holding: 0,
       missiles: MISSILE.carried, reloads: [], flareIn: 0, immune: 0,
       lockId: "", lockT: 0, lockLost: 0,
@@ -636,7 +639,7 @@ export class SkySim {
       const base = this.map.bases[owner.base];
       for (const v of this.pilots.values()) {
         if (this.allies(v, owner) || !v.alive || v.protect > 0 || baseDistance(base, v.s) >= AA.range) continue;
-        v.hp -= AA.damage;
+        this.wound(v, AA.damage, base);
         v.lastHurtAt = this.tick;
         this.events.push({ type: "hurt", to: v.id, data: { by: "", amount: AA.damage, weapon: "aa" } });
         if (v.hp > 0) continue;
@@ -953,7 +956,7 @@ export class SkySim {
       if (this.leaderOf(v)?.novice > 0) return;
       if (!this.leaderOf(v)?.bot) person.novice = 0;
     }
-    v.hp -= amount;
+    this.wound(v, amount, from);
     v.lastHurtAt = this.tick;
     if (by) {
       v.lastHurtBy = by.id;
@@ -967,6 +970,13 @@ export class SkySim {
     }
     this.events.push({ type: "hurt", to: v.id, data: { by: by?.id ?? "", amount, weapon } });
     if (v.hp <= 0) this.takeDown(v, by, weapon, "", from);
+  }
+
+  // Takes health, and notes which part of the jet it cost. The luck is not this.random: only for show.
+  private wound(v: Pilot, amount: number, from?: Vec) {
+    v.zone = zoneOf(v.s, from ?? null, ((this.tick * 0.6180339887 + v.hp * 0.137) % 1 + 1) % 1);
+    v.zones[v.zone] += Math.min(amount, Math.max(0, v.hp));
+    v.hp -= amount;
   }
 
   // Money for bringing v down, or for helping.
